@@ -34,7 +34,7 @@ Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout 
 - Tant qu'il est affiché, il suit ta frappe en direct, environ une fois par seconde. Un mot compte une fois terminé (espace ou entrée).
 - L'écran est un processus à part : fermé, il ne consomme rien.
 
-Au départ, **aucune application n'est mesurée**. Les données sont dans `%LOCALAPPDATA%\Declic` : `applications.txt` (liste modifiable à la main) et `journal.db` (SQLite). Chaque PC a son propre journal.
+Au départ, **aucune application n'est mesurée**. Les données sont dans `%LOCALAPPDATA%\Declic` : `applications.txt` (liste modifiable à la main) et `journal.db` (SQLite). Chaque PC a son propre journal. Si le format du journal change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`).
 
 ## Ce qui est protégé
 
@@ -43,7 +43,7 @@ Au départ, **aucune application n'est mesurée**. Les données sont dans `%LOCA
 - **Champs de mot de passe** : contrôlés avant et après la frappe. Dans le doute, rien n'est compté. Un mot de passe affiché en clair reste refusé.
 - **Touches simulées** (saisie automatique de Bitwarden, Espanso) : ignorées.
 - **Navigateurs et terminaux** : vitesse et volume seulement, jamais le détail par touche.
-- **Sur le disque** : des totaux par minute, par touche et par paire de touches, jamais le texte. Une paire vue moins de 10 fois depuis le lancement n'est pas écrite.
+- **Sur le disque** : des totaux par minute, par touche et par paire de touches, jamais le texte. Le détail par touche et par paire est daté du jour, sans l'heure. Une paire tapée moins de 10 fois dans la journée (ou depuis le lancement, s'il est plus récent) n'est pas écrite.
 
 ## Limites connues
 
@@ -59,6 +59,7 @@ Rust suffit (`winget install Rustlang.Rustup`, variante `x86_64-pc-windows-gnu`)
 ```powershell
 cargo build --release   # produit target\release\declic.exe
 cargo test --lib        # règles de protection et calculs
+cargo test --release --lib un_an -- --ignored --nocapture   # taille du journal après un an
 ```
 
 L'essai réel simule des touches dans Firefox et VSCodium avec des profils temporaires (ne pas toucher au clavier pendant environ une minute, `pywin32` requis) :

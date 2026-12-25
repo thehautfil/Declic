@@ -98,14 +98,14 @@ try:
             "datareporting.policy.dataSubmissionEnabled": "false"}.items()))
         h = launch([fx, "-no-remote", "-profile", str(tmp / "fx"), page], "Essai Declic")
         browser("Firefox", h); win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
-    if total("key_stats", "count"): failed.append("détail par touche dans un navigateur")
+    if total("key_days", "count"): failed.append("détail par touche dans un navigateur")
     vs = r"C:\Program Files\VSCodium\VSCodium.exe"
     if os.path.exists(vs):
         f = tmp / "essai.txt"; f.write_text("")
         h = launch([vs, f"--user-data-dir={tmp/'vs'}", f"--extensions-dir={tmp/'vsx'}", "--disable-workspace-trust", "--skip-welcome", str(f)], "essai.txt")
         time.sleep(2); front(h)
         t = total(); press(h, A, 30); expect("VSCodium, éditeur", t, 30, 24)
-        print("      détail par touche :", total("key_stats", "count"), "frappes")
+        print("      détail par touche :", total("key_days", "count"), "frappes")
         press(h, 0x08, 0)
         win32process.TerminateProcess(win32api.OpenProcess(1, 0, win32process.GetWindowThreadProcessId(h)[1]), 0)
     tk = "import tkinter as t;r=t.Tk();r.title('Essai Tk');e=t.Entry(r,show='*');e.pack();e.focus_force();r.mainloop()"

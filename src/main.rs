@@ -19,6 +19,7 @@ use windows::{
 };
 use declic::{
     capture::{Gate, Key, Outcome, classify},
+    day::day_number,
     policy::{self, Approved, Mode},
     stats::{Totals, wpm},
     store,
@@ -196,7 +197,7 @@ impl App {
         }
         let Some(kind) = classify(vk) else { return };
         let was_empty = !self.gate.has_pending();
-        let key = Key { t: self.now(), minute: utc_minute(), vk: vk as u8, kind };
+        let key = Key { t: self.now(), minute: utc_minute(), day: local_day(), vk: vk as u8, kind };
         if self.gate.key(key) {
             self.check();
         }
@@ -379,6 +380,11 @@ fn menu(window: HWND) {
 
 fn utc_minute() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 60)
+}
+
+fn local_day() -> i64 {
+    let t = unsafe { GetLocalTime() };
+    day_number(t.wYear as i64, t.wMonth as i64, t.wDay as i64)
 }
 
 /// Active ou coupe la lecture du clavier (Raw Input : rien n'est intercepté ni ralenti).

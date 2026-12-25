@@ -16,6 +16,15 @@ impl Sum {
     }
 }
 
+/// Numéro d'un jour du calendrier local, compté depuis le 1er janvier 1970.
+/// Ne dépend ni du fuseau ni de l'heure d'été ; SQLite le relit avec `date(jour*86400, 'unixepoch')`.
+pub fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    // Année commençant en mars : le 29 février tombe à la fin.
+    let y = if month <= 2 { year - 1 } else { year };
+    let m = (month + 9) % 12;
+    y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (m * 153 + 2) / 5 + day - 1 - 719_468
+}
+
 /// Totaux lus dans le journal.
 #[derive(Clone, Debug, Default)]
 pub struct Raw {
@@ -212,6 +221,15 @@ mod tests {
         let v = view(&r, true, l);
         assert_eq!(v.pairs, [(3, 4, 300), (7, 8, 250), (5, 6, 200)]);
         assert_eq!(v.other_pairs, Some(137));
+    }
+
+    #[test]
+    fn numero_du_jour() {
+        assert_eq!(day_number(1970, 1, 1), 0);
+        assert_eq!(day_number(2000, 3, 1) - day_number(2000, 2, 28), 2);
+        assert_eq!(day_number(2100, 3, 1) - day_number(2100, 2, 28), 1);
+        assert_eq!(day_number(2027, 1, 1) - day_number(2026, 12, 31), 1);
+        assert_eq!(day_number(2026, 12, 25), 20_812);
     }
 
     #[test]

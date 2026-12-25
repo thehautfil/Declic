@@ -2,7 +2,7 @@
 
 Usage : python ecran.py <declic.exe compilé avec --features essai> <dossier temporaire>
 """
-import ctypes, os, pathlib, sqlite3, subprocess, sys, time
+import calendar, ctypes, os, pathlib, sqlite3, subprocess, sys, time
 import win32con, win32gui, win32process, win32ui
 from PIL import Image
 
@@ -14,15 +14,26 @@ MS = dict(A=132, Z=196, E=118, R=136, T=130, Y=171, U=128, I=126, O=139, P=188, 
           J=149, K=176, L=133, M=181, W=236, X=228, C=146, V=151, B=172, N=125)
 MS.update({"2": 168, "7": 201, "9": 252, "0": 219, "4": 177}); MS["\xbc"] = 160; MS["\xc0"] = 261
 
-def journal(name, hours, apps, before=0, keys=True, listed=True):
-    d = tmp / name; d.mkdir(parents=True, exist_ok=True); (d / "journal.db").unlink(missing_ok=True)
+def journal(name, hours, apps, before=0, keys=True, listed=True, old=False):
+    """old : format d'avant la version 2, sans date ; l'écran doit le convertir en gardant une copie."""
+    d = tmp / name; d.mkdir(parents=True, exist_ok=True); [f.unlink() for f in d.glob("journal*.db")]
     (d / "applications.txt").write_text("obsidian.exe = complet\n" if listed else "", "utf-8")
     c = sqlite3.connect(d / "journal.db")
     c.executescript("""CREATE TABLE minutes(minute INTEGER NOT NULL, app TEXT NOT NULL, keys INTEGER NOT NULL, words INTEGER NOT NULL,
       corrections INTEGER NOT NULL, active_ms INTEGER NOT NULL, PRIMARY KEY(minute, app)) WITHOUT ROWID;
-      CREATE TABLE key_stats(vk INTEGER PRIMARY KEY, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, corrected INTEGER NOT NULL);
+      """ + ("""CREATE TABLE key_stats(vk INTEGER PRIMARY KEY, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, corrected INTEGER NOT NULL);
       CREATE TABLE pair_stats(first INTEGER NOT NULL, second INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL,
-      PRIMARY KEY(first, second)) WITHOUT ROWID;""")
+      PRIMARY KEY(first, second)) WITHOUT ROWID; PRAGMA user_version=1;""" if old else
+      """CREATE TABLE key_days(day INTEGER NOT NULL, vk INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL,
+      corrected INTEGER NOT NULL, PRIMARY KEY(day, vk)) WITHOUT ROWID;
+      CREATE TABLE pair_days(day INTEGER NOT NULL, first INTEGER NOT NULL, second INTEGER NOT NULL, count INTEGER NOT NULL,
+      total_ms INTEGER NOT NULL, PRIMARY KEY(day, first, second)) WITHOUT ROWID; PRAGMA user_version=2;"""))
+    today = calendar.timegm(now) // 86400
+    # Même total dans les deux formats : le nouveau le répartit sur deux jours.
+    def detail(table, ids, count, ms, *rest):
+        for day, n, extra in [(None, count, rest)] if old else [(today - 1, count // 2, [0] * len(rest)), (today, count - count // 2, rest)]:
+            row = [*([] if old else [day]), *ids, n, n * ms, *extra]
+            c.execute(f"INSERT INTO {table}_{'stats' if old else 'days'} VALUES({','.join('?' * len(row))})", row)
     for h, words, speed in hours:
         for i, (app, part) in enumerate(apps):
             w = round(words * part)
@@ -30,9 +41,9 @@ def journal(name, hours, apps, before=0, keys=True, listed=True):
     for d_ in range(1, before + 1):
         c.execute("INSERT INTO minutes VALUES(?,?,?,?,?,?)", (midnight - d_ * 1440 + 600, "obsidian.exe", 5400, 1080, 90, 1200000))
     if keys:
-        for k, ms in MS.items(): c.execute("INSERT INTO key_stats VALUES(?,?,?,?)", (ord(k), 84, 84 * ms, 3))
+        for k, ms in MS.items(): detail("key", [ord(k)], 84, ms, 3)
         for a, b, ms in [("E", "Z", 264), ("A", "Q", 241), ("M", "P", 232), ("E", "S", 150), ("L", "E", 154)]:
-            c.execute("INSERT INTO pair_stats VALUES(?,?,?,?)", (ord(a), ord(b), 40, 40 * ms))
+            detail("pair", [ord(a), ord(b)], 40, ms)
     c.commit(); c.close(); return d
 
 def shot(h, path):
@@ -49,6 +60,7 @@ cases = {
     "premier-jour": journal("premier-jour", DAY[:2], three[:1], keys=False),
     "vide": journal("vide", [], [], keys=False, listed=False),
     "chargee": journal("chargee", [(h, 900 + h * 37, 40 + h * 3) for h in range(24)], many, before=4),
+    "ancienne": journal("ancienne", DAY, three, before=5, old=True),
 }
 for name, folder in cases.items():
     t = time.perf_counter()
@@ -73,3 +85,5 @@ for name, folder in cases.items():
           f"CPU total {(cpu['KernelTime'] + cpu['UserTime']) / 1e4:.0f} ms")
     win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0)
     if p.wait(5): raise SystemExit(f"{name} : code de sortie {p.returncode}")
+    copies = len(list(folder.glob("journal.ancien*.db")))
+    if copies != (name == "ancienne"): raise SystemExit(f"{name} : {copies} copie(s) de l'ancien journal")

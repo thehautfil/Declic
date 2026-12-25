@@ -7,8 +7,8 @@ use std::collections::HashMap;
 pub const MAX_GAP_MS: u64 = 2000;
 /// Au-delà, c'est une hésitation, pas la vitesse du doigt : exclu du détail par touche.
 const MAX_REACH_MS: u64 = 700;
-/// Un enchaînement plus rare n'est jamais écrit sur le disque : il pourrait
-/// aider à reconstituer un texte tapé une seule fois.
+/// Un enchaînement plus rare dans la journée n'est jamais écrit sur le disque :
+/// il pourrait aider à reconstituer un texte tapé une seule fois.
 pub const MIN_PAIR_COUNT: u32 = 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,8 +29,12 @@ pub struct Timing {
 #[derive(Default)]
 pub struct Totals {
     pub minutes: HashMap<(i64, String), Volume>,
-    pub keys: HashMap<u8, Timing>,
-    pub pairs: HashMap<(u8, u8), Timing>,
+    /// Par (jour, touche).
+    pub keys: HashMap<(i64, u8), Timing>,
+    /// Par (jour, première, seconde).
+    pub pairs: HashMap<(i64, u8, u8), Timing>,
+    /// Jour de la dernière touche.
+    day: i64,
     last: Option<Key>,
     in_word: bool,
 }
@@ -53,6 +57,7 @@ impl Totals {
 
     pub fn add(&mut self, app: &str, mode: Mode, batch: &[Key]) {
         for &k in batch {
+            self.day = k.day;
             let gap = self.last.map(|l| k.t.saturating_sub(l.t)).filter(|g| *g <= MAX_GAP_MS);
             let v = self.minutes.entry((k.minute, app.to_string())).or_default();
             v.active_ms += gap.unwrap_or(0);
@@ -78,14 +83,14 @@ impl Totals {
     fn detail(&mut self, k: Key, gap: Option<u64>) {
         let (Some(last), Some(gap)) = (self.last, gap) else { return };
         match (last.kind, k.kind) {
-            (Kind::Char, Kind::Backspace) => self.keys.entry(last.vk).or_default().corrected += 1,
+            (Kind::Char, Kind::Backspace) => self.keys.entry((last.day, last.vk)).or_default().corrected += 1,
             (Kind::Backspace, _) | (_, Kind::Backspace | Kind::Enter) => {}
             (from, Kind::Char) if gap <= MAX_REACH_MS => {
-                let t = self.keys.entry(k.vk).or_default();
+                let t = self.keys.entry((k.day, k.vk)).or_default();
                 t.count += 1;
                 t.total_ms += gap;
                 if from == Kind::Char {
-                    let p = self.pairs.entry((last.vk, k.vk)).or_default();
+                    let p = self.pairs.entry((k.day, last.vk, k.vk)).or_default();
                     p.count += 1;
                     p.total_ms += gap;
                 }
@@ -94,19 +99,21 @@ impl Totals {
         }
     }
 
-    /// Sort ce qui peut être écrit ; les enchaînements rares restent en mémoire.
+    /// Sort ce qui peut être écrit. Les enchaînements rares du jour restent en mémoire ;
+    /// ceux d'un jour terminé sont oubliés, sans être reportés sur le lendemain.
     pub fn take(&mut self) -> Totals {
         let mut out = Totals {
             minutes: std::mem::take(&mut self.minutes),
             keys: std::mem::take(&mut self.keys),
             ..Default::default()
         };
+        let today = self.day;
         self.pairs.retain(|pair, t| {
             let ready = t.count >= MIN_PAIR_COUNT;
             if ready {
                 out.pairs.insert(*pair, *t);
             }
-            !ready
+            !ready && pair.0 == today
         });
         out
     }
@@ -142,6 +149,7 @@ mod tests {
         s.chars().enumerate().map(|(i, c)| Key {
             t: start + i as u64 * step,
             minute: 7,
+            day: 1,
             vk: match c { '<' => 8, c => c.to_ascii_uppercase() as u8 },
             kind: match c { ' ' => Kind::Space, '\n' => Kind::Enter, '<' => Kind::Backspace, _ => Kind::Char },
         }).collect()
@@ -176,9 +184,9 @@ mod tests {
     fn correction_attribuee_a_la_touche() {
         let mut t = Totals::default();
         t.add("a", Mode::Full, &text("ax<b", 0, 100));
-        assert_eq!(t.keys[&b'X'].corrected, 1);
+        assert_eq!(t.keys[&(1, b'X')].corrected, 1);
         assert_eq!(vol(&t).corrections, 1);
-        assert!(!t.pairs.contains_key(&(b'X', b'B')) && !t.keys.contains_key(&b'B'));
+        assert!(!t.pairs.contains_key(&(1, b'X', b'B')) && !t.keys.contains_key(&(1, b'B')));
     }
 
     #[test]
@@ -200,7 +208,40 @@ mod tests {
         }
         let out = t.take();
         assert_eq!(out.pairs.len(), 1);
-        assert_eq!(out.pairs[&(b'S', b'E')].count, 10);
+        assert_eq!(out.pairs[&(1, b'S', b'E')].count, 10);
+    }
+
+    #[test]
+    fn enchainement_rare_juge_jour_par_jour() {
+        let mut t = Totals::default();
+        let type_se = |t: &mut Totals, day, times: u64| for i in 0..times {
+            t.break_chain();
+            let keys: Vec<_> = text("se", 10_000 * i, 100).into_iter().map(|k| Key { day, ..k }).collect();
+            t.add("a", Mode::Full, &keys);
+        };
+        type_se(&mut t, 1, 9);
+        assert!(t.take().pairs.is_empty());
+        // 9 hier et 9 aujourd'hui : aucun des deux jours n'atteint 10.
+        type_se(&mut t, 2, 9);
+        let out = t.take();
+        assert!(out.pairs.is_empty());
+        assert_eq!(out.keys[&(2, b'E')].count, 9);
+        assert!(!t.pairs.contains_key(&(1, b'S', b'E')), "la veille est oubliée");
+        type_se(&mut t, 2, 1);
+        assert_eq!(t.take().pairs[&(2, b'S', b'E')].count, 10);
+        // Même lot : un jour écrit, l'autre non.
+        type_se(&mut t, 3, 10);
+        type_se(&mut t, 4, 3);
+        assert_eq!(t.take().pairs.into_keys().collect::<Vec<_>>(), [(3, b'S', b'E')]);
+    }
+
+    #[test]
+    fn mot_a_cheval_sur_minuit() {
+        let mut t = Totals::default();
+        let mut k = text("ab<", 0, 100);
+        k[2].day = 2;
+        t.add("a", Mode::Full, &k);
+        assert_eq!((t.keys[&(1, b'B')].count, t.keys[&(1, b'B')].corrected), (1, 1));
     }
 
     #[test]
@@ -211,6 +252,6 @@ mod tests {
         assert!(t.is_empty());
         t.restore(out);
         assert_eq!(vol(&t).keys, 3);
-        assert_eq!(t.keys[&b'B'].count, 1);
+        assert_eq!(t.keys[&(1, b'B')].count, 1);
     }
 }

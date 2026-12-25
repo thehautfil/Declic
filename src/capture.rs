@@ -17,6 +17,8 @@ pub struct Key {
     pub t: u64,
     /// Minute UTC depuis 1970.
     pub minute: i64,
+    /// Jour local de la frappe (voir `day::day_number`).
+    pub day: i64,
     pub vk: u8,
     pub kind: Kind,
 }
@@ -143,7 +145,7 @@ mod tests {
     use Verdict::*;
 
     fn k(t: u64) -> Key {
-        Key { t, minute: 0, vk: 65, kind: Kind::Char }
+        Key { t, minute: 0, day: 1, vk: 65, kind: Kind::Char }
     }
 
     #[test]
