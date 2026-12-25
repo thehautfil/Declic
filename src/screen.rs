@@ -19,7 +19,7 @@ use declic::{
     store,
 };
 
-const FONT: &[u8] = include_bytes!("../assets/RethinkSans.ttf");
+pub static FONT: &[u8] = include_bytes!("../assets/RethinkSans.ttf");
 const CLASS: PCWSTR = if crate::ESSAI { w!("Declic-ecran-essai") } else { w!("Declic-ecran") };
 /// De nouveaux chiffres sont dans le journal.
 pub const MSG_REFRESH: u32 = WM_APP + 1;
@@ -27,16 +27,13 @@ pub const MSG_REFRESH: u32 = WM_APP + 1;
 const W: f32 = 1280.0;
 const H: f32 = 780.0;
 
-/// Zone cliquable de l'icône dossier, plus large que le dessin.
-const FOLDER: D2D_RECT_F = D2D_RECT_F { left: 1195.0, top: 26.0, right: 1239.0, bottom: 66.0 };
-
 const GROUND: u32 = 0xC6D3CE;
-const INK: u32 = 0x17302C;
-const SOFT: u32 = 0x405A55;
+pub const INK: u32 = 0x17302C;
+pub const SOFT: u32 = 0x405A55;
 const RULE: u32 = 0x9DB1AA;
-const BLANK: u32 = 0xA9BBB5;
-const BLANK_INK: u32 = 0x2E4742;
-const EDGE: u32 = 0x7F958E;
+pub const BLANK: u32 = 0xA9BBB5;
+pub const BLANK_INK: u32 = 0x2E4742;
+pub const EDGE: u32 = 0x7F958E;
 const BAR: u32 = 0x5E7F77;
 /// Fond et texte d'une touche, de rapide à très lente.
 const LEVELS: [(u32, u32); 5] = [(0xF7FAF8, INK), (0xFBE3B4, INK), (0xF7B65C, INK), (0xE2711D, 0x1B0E05), (0x9E3208, 0xFFFFFF)];
@@ -61,7 +58,6 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Spot {
     Key(u8),
-    Folder,
     Go(Page),
     /// Jour ou semaine de la courbe, par son rang.
     Point(usize),
@@ -271,13 +267,6 @@ impl Pen<'_> {
         self.boxed(rect(x, y, w, 1.0), 0.0, RULE);
     }
 
-    /// Petite icône dossier, 24 × 19 : onglet, dos, puis rabat séparé par un filet du fond.
-    fn folder(&self, x: f32, y: f32, c: u32) {
-        self.boxed(rect(x, y, 11.0, 8.0), 2.5, c);
-        self.boxed(rect(x, y + 3.0, 24.0, 16.0), 2.5, c);
-        self.boxed(rect(x, y + 6.5, 24.0, 1.5), 0.0, GROUND);
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, align: Align, c: u32) -> Result<f32> {
         let f = self.ui.format(size, bold, align)?;
@@ -389,13 +378,11 @@ impl Screen {
         }
     }
 
-    /// Renvoie le dossier à ouvrir, hors emprunt.
-    fn click(&mut self, at: (f32, f32)) -> Option<PathBuf> {
-        match self.at(at)? {
-            Spot::Folder => return Some(self.folder.clone()),
-            Spot::Go(page) => self.go(page),
-            Spot::Point(i) => {
-                let p = *self.history.points.get(i)?;
+    fn click(&mut self, at: (f32, f32)) {
+        match self.at(at) {
+            Some(Spot::Go(page)) => self.go(page),
+            Some(Spot::Point(i)) => {
+                let Some(p) = self.history.points.get(i).copied() else { return };
                 // Une semaine s'ouvre au milieu d'un mois, un jour sur sa journée.
                 self.go(if p.from == p.to && !matches!(self.page, Page::History { year: true, .. }) {
                     if p.from < self.today { Page::Day(p.from) } else { Page::Today }
@@ -404,9 +391,8 @@ impl Screen {
                     Page::History { year: false, end: (end < self.today).then_some(end) }
                 });
             }
-            Spot::Key(_) => {}
+            Some(Spot::Key(_)) | None => {}
         }
-        None
     }
 
     fn name(&self, vk: u8) -> String {
@@ -449,7 +435,7 @@ impl Screen {
             self.spots.extend(to.map(|s| (r, s)));
         }
         let shown = match self.page { Page::History { year, .. } => Some(year), _ => None };
-        let mut left = 1185.0;
+        let mut left = 1229.0;
         for (name, w, page, pressed) in [
             ("Aujourd’hui", 104.0, Page::Today, false),
             ("1 an", 58.0, Page::History { year: true, end: None }, shown == Some(true)),
@@ -466,11 +452,7 @@ impl Screen {
             self.spots.push((r, Spot::Go(page)));
             left -= 8.0;
         }
-        self.spots.push((FOLDER, Spot::Folder));
-        p.folder(1205.0, 37.0, if on(Spot::Folder) { INK } else { SOFT });
-        if on(Spot::Folder) {
-            p.text("Ouvrir le dossier des données", left - 405.0, 37.0, 400.0, 15.0, false, Right, INK)?;
-        } else if let Some(e) = &self.error {
+        if let Some(e) = &self.error {
             p.text(&format!("Journal illisible pour le moment : {e}"), left - 505.0, 37.0, 500.0, 15.0, false, Right, 0x9E3208)?;
         }
         if shown.is_some() {
@@ -787,9 +769,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             }
         }
         WM_LBUTTONDOWN => {
-            // Hors emprunt : l'ouverture peut relancer la boucle de messages.
-            if let Some(folder) = point(h, l).and_then(|at| with(|s| s.click(at)).flatten()) {
-                crate::open_folder(h, &folder);
+            if let Some(at) = point(h, l) {
+                with(|s| s.click(at));
             }
             redraw();
         }

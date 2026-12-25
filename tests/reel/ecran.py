@@ -107,13 +107,13 @@ for name, folder in cases.items():
         win32gui.PostMessage(h, win32con.WM_LBUTTONDOWN, 1, int(oy + y * s) << 16 | int(ox + x * s)); time.sleep(.25)
         shot(h, tmp / f"{name}-{to}.png")
     if name in ("premier-jour", "vide", "ancienne", "trois-jours", "mois", "an"):
-        click(1135, 47, "historique")
+        click(1179, 47, "historique")
     if name == "mois":
         click(95 + 27.5 * 37.8, 430, "jour-passe")   # avant-veille
-        click(1025, 47, "retour"); click(1040, 47, "un-an"); click(95 + 50.5 * 21.8, 430, "semaine")
+        click(1067, 47, "retour"); click(1088, 47, "un-an"); click(95 + 50.5 * 21.8, 430, "semaine")
         win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_LEFT, 0); time.sleep(.25); shot(h, tmp / "mois-avant.png")
-        win32gui.SetWindowPos(h, 0, 0, 0, 820, 540, win32con.SWP_NOMOVE | win32con.SWP_NOZORDER); click(1040, 47, "petite")
-    if name == "an": click(1040, 47, "un-an")
+        win32gui.SetWindowPos(h, 0, 0, 0, 820, 540, win32con.SWP_NOMOVE | win32con.SWP_NOZORDER); click(1088, 47, "petite")
+    if name == "an": click(1088, 47, "un-an")
     m, cpu = win32process.GetProcessMemoryInfo(p._handle), win32process.GetProcessTimes(p._handle)
     print(f"{name:13} ouverte en {ready * 1000:.0f} ms, RAM {m['WorkingSetSize'] / 1e6:.0f} Mo, privée {m['PagefileUsage'] / 1e6:.0f} Mo, "
           f"CPU total {(cpu['KernelTime'] + cpu['UserTime']) / 1e4:.0f} ms")

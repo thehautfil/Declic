@@ -1,10 +1,10 @@
 # Déclic
 
-Journal de frappe automatique pour Windows : combien tu écris, à quelle vitesse, et quelles touches te ralentissent.
+Journal de frappe automatique pour Windows : combien tu écris, à quelle vitesse, et quelles touches te ralentissent. Jour par jour, tu vois si tu progresses.
 
 ![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
 
-Un seul programme d'environ 660 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
+Un seul programme d'environ 670 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
 
 ## Installation
 
@@ -21,18 +21,30 @@ Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et
 ## Utilisation
 
 1. L'icône « D » apparaît près de l'horloge, éventuellement sous la flèche `^`.
-2. Aller dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
-3. La mesure démarre et s'arrête seule. **Clic gauche** sur l'icône : l'écran « Aujourd'hui ».
+2. Au départ, **aucune application n'est mesurée**. Va dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
+3. Le détail par touche, qui remplit le clavier coloré et les progrès, est activé d'office. Décoche **Avec le détail par touche** dans le même menu pour ne garder que la vitesse. Les navigateurs et les terminaux n'ont jamais ce détail.
+4. La mesure démarre et s'arrête seule. **Clic gauche** sur l'icône : l'écran « Aujourd'hui ».
 
 ## L'écran « Aujourd'hui »
 
-Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout ton clavier : plus une touche est rouge, plus elle est lente **par rapport à ta touche médiane**. Survole une touche pour ses chiffres. L'icône dossier, en haut à droite, ouvre l'emplacement des données. `Échap` ferme la fenêtre.
+Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout ton clavier : plus une touche est rouge, plus elle est lente **par rapport à ta touche médiane**. Survole une touche pour ses chiffres. `Échap` ferme la fenêtre.
 
 - La comparaison avec « d'habitude » apparaît après 3 jours d'écriture, sur les 14 derniers jours.
 - Une touche se colore à partir de 20 frappes. Les hésitations de plus de 0,7 s ne comptent pas dans le détail par touche.
 - Un mot par minute vaut 5 frappes ; « mots écrits » compte les vrais mots.
 - Tant qu'il est affiché, il suit ta frappe en direct, environ une fois par seconde. Un mot compte une fois terminé (espace ou entrée).
 - L'écran est un processus à part : fermé, il ne consomme rien.
+
+## La vitesse en direct
+
+![Le widget pendant l'écriture, au repos, puis dans une application non mesurée](assets/widget.png)
+
+Clic droit sur le « D » → **Afficher ma vitesse en direct** : une petite touche reste au-dessus des autres fenêtres et montre tes mots par minute pendant que tu écris. Glisse-la où tu veux, elle retrouve sa place au prochain lancement. Double-clic : l'écran « Aujourd'hui ». Clic droit : le menu.
+
+- Elle est **allumée** quand tu écris, **éteinte** sinon, avec ta dernière vitesse. « Non mesuré » : cette application n'est pas autorisée.
+- Le calcul suit la vitesse « raw » de [Monkeytype](https://github.com/monkeytypegame/monkeytype) : toutes les frappes, divisées par 5, par minute, une mise à jour par seconde. Il porte sur tes 15 dernières secondes d'écriture. Les pauses de plus de 2 s ne comptent pas, et une pause de plus de 5 s remet le compteur à zéro.
+- Elle ne reçoit que les frappes déjà contrôlées : un mot de passe ne la fait pas bouger.
+- Elle ne prend jamais le focus, et coûte environ 0,3 Mo de mémoire.
 
 ## L'historique
 
@@ -45,7 +57,13 @@ Le bouton **Historique** montre ta vitesse jour par jour sur 30 jours, ou semain
 - Un jour de moins d'une minute d'écriture reste consultable, mais n'a pas de point sur la courbe.
 - Sur un jour passé, le clavier montre les temps de ce jour-là. Aujourd'hui, il montre les temps depuis le début.
 
-Au départ, **aucune application n'est mesurée**. Les données sont dans `%LOCALAPPDATA%\Declic` : `applications.txt` (liste modifiable à la main) et `journal.db` (SQLite). Chaque PC a son propre journal. Si le format du journal change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`).
+## Tes données
+
+Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : clic droit sur le « D » → **Ouvrir le dossier des données**. Chaque PC a son propre journal.
+
+- `journal.db` : tes totaux (SQLite). Si son format change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`).
+- `applications.txt` : les applications autorisées, modifiable à la main.
+- `widget.txt` : la place de la vitesse en direct.
 
 ## Ce qui est protégé
 
@@ -82,7 +100,9 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\ecran.py`, avec les mêmes arguments, ouvre l'écran sur des journées inventées et en enregistre des images.
 
-`tests\reel\direct.py` vérifie que l'écran suit la frappe en direct et mesure ce que cela coûte.
+`tests\reel\direct.py` vérifie que l'écran et le widget suivent la frappe en direct et mesure ce que cela coûte.
+
+`tests\reel\widget.py` vérifie la fenêtre du widget (déplacement, focus, position), sans simuler de touches.
 
 La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
 
@@ -94,6 +114,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/stats.rs`, `src/store.rs` | Totaux et journal |
 | `src/day.rs`, `src/history.rs` | Contenu d'une journée et de l'historique |
 | `src/screen.rs` | Dessin de l'écran et navigation |
+| `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |
 | `src/main.rs` | Écoute du clavier, icône et menu |
 
 ## Licence

@@ -4,6 +4,7 @@
 
 mod field;
 mod screen;
+mod widget;
 
 use std::{
     cell::RefCell, ffi::c_void, fs, mem::size_of, path::{Path, PathBuf},
@@ -17,9 +18,11 @@ use windows::{
     },
     core::{HSTRING, PCWSTR, PWSTR, w},
 };
+use widget::Face;
 use declic::{
     capture::{Gate, Key, Outcome, classify},
     day::day_number,
+    live::Live,
     policy::{self, Approved, Mode},
     stats::{Totals, wpm},
     store,
@@ -36,8 +39,13 @@ const NAME: PCWSTR = if ESSAI { w!("Declic-essai") } else { w!("Declic") };
 const TIMER_CHECK: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_WATCH: usize = 3;
+const TIMER_IDLE: usize = 4;
 const CHECK_MS: u32 = 500;
 const SAVE_MS: u32 = 60_000;
+/// Rythme du widget, comme le compteur de Monkeytype.
+const WIDGET_MS: u64 = 1000;
+/// Sans frappe confirmée depuis ce délai, le widget s'éteint.
+const IDLE_MS: u32 = 2500;
 /// Rythme d'écriture tant que l'écran est affiché.
 const LIVE_MS: u32 = 500;
 /// Windows omet parfois de signaler un changement de fenêtre : filet de sécurité.
@@ -50,6 +58,7 @@ const CMD_PAUSE: usize = 3;
 const CMD_FOLDER: usize = 4;
 const CMD_QUIT: usize = 5;
 const CMD_SCREEN: usize = 6;
+const CMD_WIDGET: usize = 7;
 
 /// Application autorisée, au premier plan, dont le clavier est écouté.
 struct Armed {
@@ -72,6 +81,9 @@ struct App {
     seen: Option<(String, String)>,
     gate: Gate,
     totals: Totals,
+    live: Live,
+    /// Dernier chiffre donné au widget.
+    shown_at: u64,
     down: [bool; 256],
     checks: Sender<field::Request>,
     clock: Instant,
@@ -143,10 +155,12 @@ impl App {
         let web = is_web(front);
         self.armed = Some(Armed { window: front.0 as isize, exe, mode, web, focus_hook });
         self.tray(NIM_MODIFY);
+        self.rest();
     }
 
     fn disarm(&mut self) {
         self.forget();
+        self.live.clear();
         self.down = [false; 256];
         if let Some(a) = self.armed.take() {
             listen(self.window, false);
@@ -155,12 +169,41 @@ impl App {
             }
             self.tray(NIM_MODIFY);
         }
+        self.rest();
+    }
+
+    /// Widget au repos : la dernière vitesse, ou pourquoi rien n'est mesuré.
+    fn rest(&mut self) {
+        self.shown_at = 0;
+        unsafe {
+            let _ = KillTimer(self.window, TIMER_IDLE);
+        }
+        widget::set(match (&self.armed, self.paused) {
+            (_, true) => Face::Off("en pause"),
+            (None, _) => Face::Off("non mesuré"),
+            _ => Face::Idle(self.live.speed()),
+        });
+    }
+
+    /// Des touches viennent d'être confirmées.
+    fn show_speed(&mut self) {
+        if !widget::is_open() {
+            return;
+        }
+        unsafe { SetTimer(self.window, TIMER_IDLE, IDLE_MS, None) };
+        // Au premier chiffre ou une fois par seconde : lisible, et presque gratuit.
+        let now = self.now();
+        if self.shown_at == 0 || now - self.shown_at >= WIDGET_MS {
+            self.shown_at = now;
+            widget::set(Face::Writing(self.live.speed()));
+        }
     }
 
     /// Oublie les touches non confirmées.
     fn forget(&mut self) {
         self.gate.reset();
         self.totals.break_chain();
+        self.live.break_chain();
         unsafe {
             let _ = KillTimer(self.window, TIMER_CHECK);
         }
@@ -209,11 +252,16 @@ impl App {
     fn answered(&mut self, a: field::Answer) {
         match self.gate.checked(a.generation, a.asked, a.verdict, a.id) {
             Outcome::Nothing => {}
-            Outcome::Dropped => self.totals.break_chain(),
+            Outcome::Dropped => {
+                self.totals.break_chain();
+                self.live.break_chain();
+            }
             Outcome::Commit(mut batch) => {
                 if let Some(app) = &self.armed {
                     self.totals.add(&app.exe, app.mode, &batch);
+                    self.live.add(&batch);
                     self.schedule_save();
+                    self.show_speed();
                 }
                 batch.iter_mut().for_each(|k| k.vk = 0);
                 std::hint::black_box(&batch);
@@ -324,6 +372,12 @@ impl App {
                 self.paused = !self.paused;
                 self.tray(NIM_MODIFY);
             }
+            CMD_WIDGET => {
+                if let Err(e) = widget::toggle(self.window, &self.folder) {
+                    alert(&format!("Impossible d'afficher la vitesse en direct : {e}"));
+                }
+                self.rest();
+            }
             CMD_FOLDER => open_folder(self.window, &self.folder),
             _ => {}
         }
@@ -348,6 +402,7 @@ fn menu(window: HWND) {
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         add(MF_GRAYED, 0, &today);
         add(MF_STRING, CMD_SCREEN, "Voir ma journée");
+        add(check(widget::is_open()), CMD_WIDGET, "Afficher ma vitesse en direct");
         add(MF_SEPARATOR, 0, "");
         if let Some((exe, verdict)) = &seen {
             match verdict {
@@ -459,6 +514,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             with_app(|a| match w.0 {
                 TIMER_CHECK => a.check(),
                 TIMER_SAVE => a.save(),
+                TIMER_IDLE => a.rest(),
                 _ if unsafe { GetForegroundWindow() }.0 as isize != a.front => a.look(),
                 _ => {}
             });
@@ -567,12 +623,13 @@ fn main() -> windows::core::Result<()> {
 
         let mut app = App {
             window, folder, approved: Approved::default(), paused: false, armed: None, front: 0, seen: None,
-            gate: Gate::default(), totals: Totals::default(), down: [false; 256], checks,
+            gate: Gate::default(), totals: Totals::default(), live: Live::default(), shown_at: 0, down: [false; 256], checks,
             clock: Instant::now(), save_timer: false, save_error: None, icons: [icon(false), icon(true)],
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
         app.reload();
         app.tray(NIM_ADD);
+        widget::restore(window, &app.folder);
         app.look();
         APP.with(|a| *a.borrow_mut() = Some(app));
 

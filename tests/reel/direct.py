@@ -1,14 +1,15 @@
-"""Essai réel : l'écran suit-il la frappe en direct, et à quel coût ?
+"""Essai réel : l'écran et le widget suivent-ils la frappe en direct, et à quel coût ?
 
 Usage : python direct.py <declic.exe compilé avec --features essai> <dossier temporaire> [journal.db de départ]
 Tape dans un VSCodium de test, avec l'écran ouvert, réduit puis fermé. Environ une minute.
 """
-import ctypes, os, pathlib, shutil, sqlite3, subprocess, sys, time
+import ctypes, os, pathlib, re, shutil, sqlite3, subprocess, sys, time
 import win32api, win32con, win32gui, win32process, win32ui
 
 exe, tmp = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
 data = tmp / "donnees"; data.mkdir(parents=True, exist_ok=True)
 (data / "applications.txt").write_text("vscodium.exe=complet\n", "utf-8")
+(data / "widget.txt").write_text("visible\n")
 if len(sys.argv) > 3: shutil.copy(sys.argv[3], data / "journal.db")
 env = {**os.environ, "DECLIC_ESSAI": str(data)}
 ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -78,6 +79,15 @@ try:
     ed = find(lambda h: "direct.txt" in win32gui.GetWindowText(h)); time.sleep(3); front(ed); write(ed, 2); time.sleep(1.5)
 
     c = cpu(app.pid); write(ed, 10); print(f"      écran fermé : mesure {(cpu(app.pid)-c)/100:.2f} % d'un cœur")
+    wid = win32gui.FindWindow("Declic-widget-essai", None); face = lambda: win32gui.GetWindowText(wid)
+    time.sleep(3); rest = face(); check("widget éteint sans frappe", rest.startswith("Idle"), rest)
+    start = time.time(); faces, n = [], 0
+    while time.time() - start < 10:
+        t = time.time(); k, _ = write(ed, .4); n += k; faces.append(face())
+    real = n * 12 / (time.time() - start); shown = [int(m[1]) for f in faces if (m := re.match(r"Writing\(Some\((\d+)", f))]
+    check("widget allumé pendant la frappe", len(shown) > len(faces) * .6, f"{len(shown)} relevés sur {len(faces)}")
+    check("widget juste", bool(shown) and abs(shown[-1] - real) <= real * .1, f"affiche {shown[-1:]}, frappe réelle {real:.0f} mots/min")
+    check("le widget ne prend pas le focus", win32gui.GetForegroundWindow() == ed, "oui"); picture(wid, tmp / "widget-direct.png")
     subprocess.Popen([exe, "--ecran"], env=env, stderr=-3)
     scr = find(lambda h: win32gui.GetClassName(h) == "Declic-ecran-essai"); pid = win32process.GetWindowThreadProcessId(scr)[1]
     time.sleep(1); front(ed); time.sleep(.8)
