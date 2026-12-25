@@ -2,7 +2,7 @@
 
 Usage : python ecran.py <declic.exe compilé avec --features essai> <dossier temporaire>
 """
-import calendar, ctypes, os, pathlib, sqlite3, subprocess, sys, time
+import calendar, ctypes, os, pathlib, random, sqlite3, subprocess, sys, time
 import win32con, win32gui, win32process, win32ui
 from PIL import Image
 
@@ -46,6 +46,24 @@ def journal(name, hours, apps, before=0, keys=True, listed=True, old=False):
             detail("pair", [ord(a), ord(b)], 40, ms)
     c.commit(); c.close(); return d
 
+def past(name, count, gaps=(), detail=True):
+    """Historique de `count` jours qui progresse peu à peu, avec un premier jour et des trous."""
+    d = journal(name, [], [], keys=False); c = sqlite3.connect(d / "journal.db"); rnd = random.Random(4)
+    for ago in range(count):
+        if ago and (ago in gaps or (count > 60 and rnd.random() < .25)): continue
+        local = time.localtime(time.mktime((now.tm_year, now.tm_mon, now.tm_mday - ago, 9, 0, 0, 0, 0, -1)))
+        start, day = int(time.mktime(local)) // 60, calendar.timegm(local[:3] + (0, 0, 0)) // 86400
+        speed = 58 - 14 * ago / max(count, 30) + rnd.uniform(-3, 3)
+        for m in range(40):
+            c.execute("INSERT INTO minutes VALUES(?,?,?,?,?,?)", (start + m * 9, three[m % 3][0], 250, 48, 12, int(250 * 12000 / speed)))
+        if not detail: continue
+        for k, ms in MS.items():
+            ms *= 1 + (.3 * min(ago, 30) / 30 if k in "EYK" else .02 * rnd.random())
+            c.execute("INSERT INTO key_days VALUES(?,?,?,?,?)", (day, ord(k), 40, int(40 * ms), 1))
+        for a, b, ms, gain in [("E", "Z", 264, 0), ("O", "U", 171, .3), ("L", "E", 150, 0), ("E", "S", 152, 0), ("A", "N", 148, 0)]:
+            c.execute("INSERT INTO pair_days VALUES(?,?,?,?,?)", (day, ord(a), ord(b), 20, int(20 * ms * (1 + gain * min(ago, 30) / 30))))
+    c.commit(); c.close(); return d
+
 def shot(h, path):
     l, t, r, b = win32gui.GetWindowRect(h); w, hh = r - l, b - t
     dc = win32gui.GetWindowDC(h); a = win32ui.CreateDCFromHandle(dc); m = a.CreateCompatibleDC(); bmp = win32ui.CreateBitmap()
@@ -61,6 +79,9 @@ cases = {
     "vide": journal("vide", [], [], keys=False, listed=False),
     "chargee": journal("chargee", [(h, 900 + h * 37, 40 + h * 3) for h in range(24)], many, before=4),
     "ancienne": journal("ancienne", DAY, three, before=5, old=True),
+    "trois-jours": past("trois-jours", 3, detail=False),
+    "mois": past("mois", 45, gaps=(3, 4, 11, 17, 18, 25)),
+    "an": past("an", 420),
 }
 for name, folder in cases.items():
     t = time.perf_counter()
@@ -80,6 +101,19 @@ for name, folder in cases.items():
         shot(h, tmp / "petite.png")
     else:
         shot(h, tmp / f"{name}.png")
+    # Historique : de vrais clics, envoyés à la seule fenêtre de test.
+    def click(x, y, to):
+        _, _, r, b = win32gui.GetClientRect(h); s = min(r / 1280, b / 780); ox, oy = (r - 1280 * s) / 2, (b - 780 * s) / 2
+        win32gui.PostMessage(h, win32con.WM_LBUTTONDOWN, 1, int(oy + y * s) << 16 | int(ox + x * s)); time.sleep(.25)
+        shot(h, tmp / f"{name}-{to}.png")
+    if name in ("premier-jour", "vide", "ancienne", "trois-jours", "mois", "an"):
+        click(1135, 47, "historique")
+    if name == "mois":
+        click(95 + 27.5 * 37.8, 430, "jour-passe")   # avant-veille
+        click(1025, 47, "retour"); click(1040, 47, "un-an"); click(95 + 50.5 * 21.8, 430, "semaine")
+        win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_LEFT, 0); time.sleep(.25); shot(h, tmp / "mois-avant.png")
+        win32gui.SetWindowPos(h, 0, 0, 0, 820, 540, win32con.SWP_NOMOVE | win32con.SWP_NOZORDER); click(1040, 47, "petite")
+    if name == "an": click(1040, 47, "un-an")
     m, cpu = win32process.GetProcessMemoryInfo(p._handle), win32process.GetProcessTimes(p._handle)
     print(f"{name:13} ouverte en {ready * 1000:.0f} ms, RAM {m['WorkingSetSize'] / 1e6:.0f} Mo, privée {m['PagefileUsage'] / 1e6:.0f} Mo, "
           f"CPU total {(cpu['KernelTime'] + cpu['UserTime']) / 1e4:.0f} ms")

@@ -1,8 +1,8 @@
 //! Journal sur disque, avec le SQLite fourni par Windows (`winsqlite3.dll`).
 //! La base n'est ouverte que le temps d'une écriture ou d'une lecture.
 
-use crate::{day::{Raw, Sum}, stats::Totals};
-use std::{ffi::{CStr, CString, c_char, c_int, c_void}, path::{Path, PathBuf}, ptr, sync::OnceLock};
+use crate::{day::{Range, Raw, Sum}, history::{self, Detail}, stats::Totals};
+use std::{collections::HashMap, ffi::{CStr, CString, c_char, c_int, c_void}, path::{Path, PathBuf}, ptr, sync::OnceLock};
 use windows::{Win32::System::LibraryLoader::*, core::{PCSTR, w}};
 
 type Ptr = *mut c_void;
@@ -292,8 +292,31 @@ pub fn since(path: &Path, minute: i64) -> Result<(u64, u64, u64), String> {
     }
 }
 
-/// Journée commençant à la minute `midnight`, comparée aux 14 jours précédents.
-pub fn day(path: &Path, midnight: i64) -> Result<Raw, String> {
+/// Détail par touche et par enchaînement des jours terminés, gardé par l'écran :
+/// en direct, seuls les deux derniers jours sont relus.
+#[derive(Default)]
+pub struct Past(Option<(i64, Counts)>);
+
+/// Par (touche, 0) ou (première, seconde) : frappes, durée totale, corrections.
+type Counts = HashMap<(u8, u8), [u64; 3]>;
+
+fn counts(db: &Db, from: i64, to: i64, into: &mut Counts) -> Result<(), String> {
+    for sql in [
+        "SELECT vk, 0, sum(count), sum(total_ms), sum(corrected) FROM key_days WHERE day>=?1 AND day<=?2 GROUP BY 1",
+        "SELECT first, second, sum(count), sum(total_ms), 0 FROM pair_days WHERE day>=?1 AND day<=?2 GROUP BY 1, 2",
+    ] {
+        db.each(sql, &[from, to], |r| {
+            let e = into.entry((r.int(0) as u8, r.int(1) as u8)).or_default();
+            (0..3).for_each(|i| e[i] += r.int(i as c_int + 2));
+        })?;
+    }
+    Ok(())
+}
+
+/// Une journée, comparée aux 14 jours précédents. `past` : journée revue après coup,
+/// avec son seul détail ; sinon le détail cumule tout le journal.
+pub fn day(path: &Path, range: &Range, past: bool, cache: &mut Past) -> Result<Raw, String> {
+    let midnight = range.start;
     let mut raw = Raw::default();
     if !path.exists() {
         return Ok(raw);
@@ -301,15 +324,15 @@ pub fn day(path: &Path, midnight: i64) -> Result<Raw, String> {
     let db = Db::open(path)?;
     let sum = |r: &Row, i| Sum { keys: r.int(i), words: r.int(i + 1), ms: r.int(i + 2) };
     db.each(
-        "SELECT (minute-?1)/60, sum(keys), sum(words), sum(active_ms) FROM minutes
-         WHERE minute>=?1 AND minute<?1+1440 GROUP BY 1",
-        &[midnight],
-        |r| raw.hours[(r.int(0) as usize).min(23)] = sum(r, 1),
+        "SELECT min(max((minute-?3)/60, 0), 23), sum(keys), sum(words), sum(active_ms) FROM minutes
+         WHERE minute>=?1 AND minute<?2 GROUP BY 1",
+        &[midnight, range.end, range.clock],
+        |r| raw.hours[r.int(0) as usize] = sum(r, 1),
     )?;
     db.each(
         "SELECT app, sum(keys), sum(words), sum(active_ms) FROM minutes
-         WHERE minute>=?1 AND minute<?1+1440 GROUP BY app ORDER BY 3 DESC, 2 DESC",
-        &[midnight],
+         WHERE minute>=?1 AND minute<?2 GROUP BY app ORDER BY 3 DESC, 2 DESC",
+        &[midnight, range.end],
         |r| raw.apps.push((r.text(0), sum(r, 1))),
     )?;
     // Une journée de moins de trois minutes d'écriture ne compte pas dans l'habitude.
@@ -324,13 +347,58 @@ pub fn day(path: &Path, midnight: i64) -> Result<Raw, String> {
             raw.days_before = r.int(3);
         },
     )?;
-    db.each("SELECT vk, sum(count), sum(total_ms), sum(corrected) FROM key_days GROUP BY vk", &[], |r| {
-        raw.keys.push((r.int(0) as u8, r.int(1), r.int(2), r.int(3)))
-    })?;
-    db.each("SELECT first, second, sum(count), sum(total_ms) FROM pair_days GROUP BY first, second", &[], |r| {
-        raw.pairs.push((r.int(0) as u8, r.int(1) as u8, r.int(2), r.int(3)))
-    })?;
+    db.each("SELECT minute FROM minutes WHERE minute<?1 ORDER BY minute DESC LIMIT 1", &[midnight], |r| raw.earlier = Some(r.int(0) as i64))?;
+    db.each("SELECT minute FROM minutes WHERE minute>=?1 ORDER BY minute LIMIT 1", &[range.end], |r| raw.later = Some(r.int(0) as i64))?;
+    let mut all = Counts::new();
+    if past {
+        counts(&db, range.day, range.day, &mut all)?;
+    } else {
+        // La veille reste relue : ses derniers totaux peuvent être écrits après minuit.
+        let done = range.day - 2;
+        if cache.0.as_ref().is_none_or(|c| c.0 != done) {
+            let mut old = Counts::new();
+            counts(&db, 0, done, &mut old)?;
+            cache.0 = Some((done, old));
+        }
+        all = cache.0.as_ref().map(|c| c.1.clone()).unwrap_or_default();
+        counts(&db, done + 1, i64::MAX, &mut all)?;
+    }
+    let mut all: Vec<_> = all.into_iter().collect();
+    all.sort_unstable();
+    for ((a, b), [count, ms, corrected]) in all {
+        if b == 0 { raw.keys.push((a, count, ms, corrected)) } else { raw.pairs.push((a, b, count, ms)) }
+    }
     Ok(raw)
+}
+
+/// Historique jusqu'au jour `end`. `midnights` : minute de début de chaque jour, et de la fin du dernier.
+/// Renvoie aussi la première minute du journal. Le détail sans date (jour 0) n'est jamais lu.
+pub fn history(path: &Path, midnights: &[i64], end: i64) -> Result<(history::Raw, Option<i64>), String> {
+    let mut raw = history::Raw { days: vec![Sum::default(); midnights.len().saturating_sub(1)], ..Default::default() };
+    let mut first = None;
+    let (Some(from), Some(to), true) = (midnights.first(), midnights.last(), path.exists()) else { return Ok((raw, first)) };
+    let db = Db::open(path)?;
+    db.each("SELECT minute FROM minutes ORDER BY minute LIMIT 1", &[], |r| first = Some(r.int(0) as i64))?;
+    // Par quart d'heure : tous les fuseaux du monde commencent leurs jours sur l'un d'eux.
+    db.each(
+        "SELECT minute/15*15, sum(keys), sum(words), sum(active_ms) FROM minutes WHERE minute>=?1 AND minute<?2 GROUP BY 1",
+        &[*from, *to],
+        |r| {
+            let i = midnights.partition_point(|m| *m <= r.int(0) as i64).saturating_sub(1);
+            if let Some(d) = raw.days.get_mut(i) {
+                d.keys += r.int(1);
+                d.words += r.int(2);
+                d.ms += r.int(3);
+            }
+        },
+    )?;
+    let recent = end - history::RECENT + 1;
+    for (recent, from, to) in [(true, recent, end), (false, recent - history::BEFORE, recent - 1)] {
+        let mut c = Counts::new();
+        counts(&db, from.max(1), to, &mut c)?;
+        raw.details.extend(c.into_iter().map(|((first, second), [count, ms, _])| Detail { first, second, recent, count, ms }));
+    }
+    Ok((raw, first))
 }
 
 #[cfg(test)]
@@ -353,6 +421,69 @@ mod tests {
         assert_eq!(since(&path, 0), Ok((20, 4, 3600)));
         std::fs::remove_file(&path).unwrap();
         assert!(save(Path::new("Z:\\absent\\x.db"), &t).is_err());
+    }
+
+    /// Journée de 24 h commençant à cette minute, lue comme « aujourd'hui ».
+    fn day(path: &Path, midnight: i64) -> Result<Raw, String> {
+        let range = Range { day: 20_812, start: midnight, end: midnight + 1440, clock: midnight };
+        super::day(path, &range, false, &mut Past::default())
+    }
+
+    #[test]
+    fn journee_passee_et_cache() {
+        let d = folder("passee");
+        let path = d.join("journal.db");
+        let mut t = Totals::default();
+        let v = Volume { keys: 10, words: 2, corrections: 0, active_ms: 2000 };
+        for m in [500, 1440, 2000, 2875, 9000] {
+            t.minutes.insert((m, "a".into()), v);
+        }
+        for (day, count) in [(0, 1), (100, 2), (101, 4), (102, 8)] {
+            t.keys.insert((day, 65), Timing { count, total_ms: count as u64 * 100, corrected: 0 });
+            t.pairs.insert((day, 65, 66), Timing { count, total_ms: count as u64 * 100, corrected: 0 });
+        }
+        save(&path, &t).unwrap();
+        // Jour de 25 h : l'heure en trop appartient bien à ce jour, et 0 h la recueille.
+        let range = Range { day: 101, start: 1440, end: 2940, clock: 1500 };
+        let mut past = Past::default();
+        let r = super::day(&path, &range, true, &mut past).unwrap();
+        assert_eq!((r.hours[0].keys, r.hours[8].keys, r.hours[22].keys), (10, 10, 10));
+        assert_eq!((r.earlier, r.later), (Some(500), Some(9000)));
+        assert_eq!((r.keys, r.pairs), (vec![(65, 4, 400, 0)], vec![(65, 66, 4, 400)]));
+        // Aujourd'hui = 102 : tout le journal, et les nouveautés du jour et de la veille malgré le cache.
+        let today = Range { day: 102, ..range };
+        assert_eq!(super::day(&path, &today, false, &mut past).unwrap().keys[0].1, 15);
+        t.keys.remove(&(0, 65));
+        t.keys.remove(&(100, 65));
+        save(&path, &t).unwrap();
+        assert_eq!(super::day(&path, &today, false, &mut past).unwrap().keys[0].1, 27);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn historique_par_jour_local() {
+        let d = folder("historique");
+        let path = d.join("journal.db");
+        let mut t = Totals::default();
+        let v = |keys| Volume { keys, words: 1, corrections: 0, active_ms: 1000 };
+        // Trois jours commençant à 60, 1500 et 3000 : celui du milieu dure 25 h.
+        for (m, keys) in [(10, 1), (60, 2), (1499, 4), (1500, 8), (2999, 16), (3000, 32), (4439, 64), (4440, 128)] {
+            t.minutes.insert((m, "a".into()), v(keys));
+        }
+        for day in [0, 965, 966, 993, 994, 1000, 1001] {
+            t.keys.insert((day, 65), Timing { count: 1, total_ms: day as u64, corrected: 0 });
+        }
+        save(&path, &t).unwrap();
+        let (r, first) = history(&path, &[60, 1500, 3000, 4440], 1000).unwrap();
+        assert_eq!(r.days.iter().map(|d| d.keys).collect::<Vec<_>>(), [6, 24, 96]);
+        assert_eq!(first, Some(10));
+        let mut k: Vec<_> = r.details.iter().map(|d| (d.recent, d.count, d.ms)).collect();
+        k.sort();
+        assert_eq!(k, [(false, 2, 966 + 993), (true, 2, 994 + 1000)], "ni jour 0, ni hors période");
+        // Tout début de calendrier : le jour 0 reste exclu.
+        assert!(history(&path, &[0, 1440], 3).unwrap().0.details.is_empty());
+        assert_eq!(history(&d.join("absent.db"), &[0, 1], 5).unwrap().0.days.len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     fn folder(name: &str) -> PathBuf {
@@ -476,11 +607,20 @@ mod tests {
             }
         }
         save(&path, &t).unwrap();
-        let time = std::time::Instant::now();
-        for _ in 0..20 {
-            assert_eq!(day(&path, 20_364 * 1440).unwrap().keys.len(), 45);
-        }
-        println!("un an : {:.1} Mo, lecture de l'écran {:.1} ms", std::fs::metadata(&path).unwrap().len() as f64 / 1e6, time.elapsed().as_secs_f64() * 50.0);
+        let last = 20_364;
+        let range = Range { day: last, start: last * 1440, end: (last + 1) * 1440, clock: last * 1440 };
+        let ms = |f: &mut dyn FnMut()| {
+            let time = std::time::Instant::now();
+            (0..20).for_each(|_| f());
+            time.elapsed().as_secs_f64() * 50.0
+        };
+        let first = ms(&mut || assert_eq!(super::day(&path, &range, false, &mut Past::default()).unwrap().keys.len(), 45));
+        let mut past = Past::default();
+        super::day(&path, &range, false, &mut past).unwrap();
+        let live = ms(&mut || assert_eq!(super::day(&path, &range, false, &mut past).unwrap().keys.len(), 45));
+        let days: Vec<_> = (last - history::SPAN + 1..=last + 1).map(|d| d * 1440).collect();
+        let hist = ms(&mut || assert_eq!(history(&path, &days, last).unwrap().0.days[370].words, 240 * 45));
+        println!("un an : {:.1} Mo, ouverture {first:.1} ms, en direct {live:.1} ms, historique {hist:.1} ms", std::fs::metadata(&path).unwrap().len() as f64 / 1e6);
         let db = Db::open(&path).unwrap();
         for table in ["minutes", "key_days", "pair_days"] {
             println!("  {table} : {} lignes", db.one(&format!("SELECT count(*) FROM {table}")).unwrap());

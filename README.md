@@ -4,7 +4,7 @@ Journal de frappe automatique pour Windows : combien tu écris, à quelle vitess
 
 ![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
 
-Un seul programme d'environ 600 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
+Un seul programme d'environ 660 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
 
 ## Installation
 
@@ -33,6 +33,17 @@ Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout 
 - Un mot par minute vaut 5 frappes ; « mots écrits » compte les vrais mots.
 - Tant qu'il est affiché, il suit ta frappe en direct, environ une fois par seconde. Un mot compte une fois terminé (espace ou entrée).
 - L'écran est un processus à part : fermé, il ne consomme rien.
+
+## L'historique
+
+![L'historique sur 30 jours, avec des données d'exemple](assets/historique.png)
+
+Le bouton **Historique** montre ta vitesse jour par jour sur 30 jours, ou semaine par semaine sur un an. Clique sur un jour pour le revoir en entier, sur une semaine pour voir ses jours. Les flèches `‹` `›`, à l'écran ou au clavier, passent d'un jour écrit ou d'une période à l'autre.
+
+- **Ce qui progresse, ce qui résiste** : les 7 derniers jours de la période, comparés aux 4 semaines d'avant. Une touche ou un enchaînement compte à partir de 20 frappes de chaque côté, et un progrès à partir de 5 % et 5 ms.
+- « Ce qui résiste » réunit les touches lentes qui ne bougent pas et celles qui ralentissent.
+- Un jour de moins d'une minute d'écriture reste consultable, mais n'a pas de point sur la courbe.
+- Sur un jour passé, le clavier montre les temps de ce jour-là. Aujourd'hui, il montre les temps depuis le début.
 
 Au départ, **aucune application n'est mesurée**. Les données sont dans `%LOCALAPPDATA%\Declic` : `applications.txt` (liste modifiable à la main) et `journal.db` (SQLite). Chaque PC a son propre journal. Si le format du journal change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`).
 
@@ -81,7 +92,8 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/capture.rs` | Attente des touches jusqu'à confirmation du champ |
 | `src/field.rs` | Lecture du champ actif auprès de Windows |
 | `src/stats.rs`, `src/store.rs` | Totaux et journal |
-| `src/day.rs`, `src/screen.rs` | Contenu et dessin de l'écran « Aujourd'hui » |
+| `src/day.rs`, `src/history.rs` | Contenu d'une journée et de l'historique |
+| `src/screen.rs` | Dessin de l'écran et navigation |
 | `src/main.rs` | Écoute du clavier, icône et menu |
 
 ## Licence

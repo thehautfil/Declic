@@ -1,4 +1,4 @@
-//! L'écran « Aujourd'hui », dessiné par Windows (Direct2D) sans moteur web.
+//! L'écran « Aujourd'hui », les jours passés et l'historique, dessinés par Windows (Direct2D) sans moteur web.
 //! Il tourne dans un processus à part : fermer la fenêtre rend toute la mémoire.
 
 use std::{cell::RefCell, collections::HashMap, ffi::c_void, path::{Path, PathBuf}};
@@ -7,13 +7,14 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dwm::*, Dxgi::Common::*, Gdi::*},
-        System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
+        System::{LibraryLoader::GetModuleHandleW, Time::*},
         UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{HSTRING, PCWSTR, Result, w},
 };
 use declic::{
-    day::{self, KeyView, Raw, View, app_name, duration, number, words},
+    day::{self, KeyView, Range, Raw, View, app_name, civil, day_number, duration, long_date, number, short_date, words},
+    history::{self, MONTH, Point, SPAN, Trend, YEAR},
     policy::Approved,
     store,
 };
@@ -48,6 +49,24 @@ const ROWS: [(&[u32], f32, f32); 4] = [
     (&[0x56, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35], 19.0, 104.0),
 ];
 
+/// Ce qui est affiché. Sans date, la page suit le jour en cours.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Page {
+    Today,
+    Day(i64),
+    History { year: bool, end: Option<i64> },
+}
+
+/// Ce qui réagit à la souris.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Spot {
+    Key(u8),
+    Folder,
+    Go(Page),
+    /// Jour ou semaine de la courbe, par son rang.
+    Point(usize),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Align {
     Left,
@@ -73,10 +92,16 @@ struct Screen {
     error: Option<String>,
     date: String,
     labels: HashMap<u8, String>,
-    /// Touches dessinées : position dans la maquette et code.
-    spots: Vec<(D2D_RECT_F, u8)>,
-    hover: Option<u8>,
-    on_folder: bool,
+    page: Page,
+    /// Jour de la dernière lecture.
+    today: i64,
+    past: store::Past,
+    history: history::View,
+    /// Pages voisines, pour les flèches.
+    around: [Option<Page>; 2],
+    /// Zones actives, en coordonnées de la maquette.
+    spots: Vec<(D2D_RECT_F, Spot)>,
+    hover: Option<Spot>,
 }
 
 thread_local! { static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) }; }
@@ -104,6 +129,36 @@ fn point(h: HWND, l: LPARAM) -> Option<(f32, f32)> {
     unsafe { GetClientRect(h, &mut r) }.ok()?;
     let (s, dx, dy) = fit(r.right as f32, r.bottom as f32);
     Some((((l.0 & 0xFFFF) as i16 as f32 - dx) / s, ((l.0 >> 16 & 0xFFFF) as i16 as f32 - dy) / s))
+}
+
+/// Minute UTC d'une heure locale, avec l'heure d'été ou d'hiver de ce jour-là.
+fn utc_minute(day: i64, hour: u16) -> i64 {
+    let (y, m, d) = civil(day);
+    let local = SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDay: d as u16, wHour: hour, ..Default::default() };
+    let mut t = SYSTEMTIME::default();
+    match unsafe { TzSpecificLocalTimeToSystemTime(None, &local, &mut t) } {
+        Ok(()) => minutes(&t),
+        Err(_) => day * 1440 + hour as i64 * 60,
+    }
+}
+
+fn minutes(t: &SYSTEMTIME) -> i64 {
+    day_number(t.wYear as i64, t.wMonth as i64, t.wDay as i64) * 1440 + t.wHour as i64 * 60 + t.wMinute as i64
+}
+
+fn local_day(minute: i64) -> i64 {
+    let (y, m, d) = civil(minute.div_euclid(1440));
+    let of_day = minute.rem_euclid(1440) as u16;
+    let utc = SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDay: d as u16, wHour: of_day / 60, wMinute: of_day % 60, ..Default::default() };
+    let mut t = SYSTEMTIME::default();
+    match unsafe { SystemTimeToTzSpecificLocalTime(None, &utc, &mut t) } {
+        Ok(()) => minutes(&t).div_euclid(1440),
+        Err(_) => minute.div_euclid(1440),
+    }
+}
+
+fn range(day: i64) -> Range {
+    Range { day, start: utc_minute(day, 0), end: utc_minute(day + 1, 0), clock: utc_minute(day, 12) - 720 }
 }
 
 fn color(c: u32) -> D2D1_COLOR_F {
@@ -233,8 +288,32 @@ impl Pen<'_> {
             layout.GetMetrics(&mut m)?;
             self.brush.SetColor(&color(c));
             self.t.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-            Ok(m.height)
+            Ok(m.width)
         }
+    }
+
+    fn line(&self, a: D2D_POINT_2F, b: D2D_POINT_2F, width: f32) {
+        unsafe {
+            self.brush.SetColor(&color(INK));
+            self.t.DrawLine(a, b, &self.brush, width, None);
+        }
+    }
+
+    fn dot(&self, p: D2D_POINT_2F, radius: f32, c: u32) {
+        unsafe {
+            self.brush.SetColor(&color(c));
+            self.t.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: radius, radiusY: radius }, &self.brush);
+        }
+    }
+
+    /// Petite touche cliquable : enfoncée quand sa page est affichée, éteinte sans page à ouvrir.
+    fn button(&mut self, s: &str, r: D2D_RECT_F, on: bool, lit: bool, active: bool) -> Result<()> {
+        let (bg, fg) = if on { (INK, LEVELS[0].0) } else if active { LEVELS[0] } else { (BLANK, BLANK_INK) };
+        if active && !on {
+            self.boxed(D2D_RECT_F { top: r.top + 3.0, bottom: r.bottom + 3.0, ..r }, 6.0, if lit { INK } else { EDGE });
+        }
+        self.boxed(r, 6.0, bg);
+        self.cap(s, r, 14.0, true, fg)
     }
 
     /// Texte centré dans un cadre.
@@ -247,15 +326,21 @@ impl Pen<'_> {
 
 impl Screen {
     fn load(&mut self) {
-        let t = unsafe { GetLocalTime() };
-        let midnight = crate::utc_minute() - (t.wHour as i64 * 60 + t.wMinute as i64);
-        let days = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"];
-        let months = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
-        let nth = if t.wDay == 1 { "er" } else { "" };
-        self.date = format!("{} {}{nth} {}", days[t.wDayOfWeek as usize % 7], t.wDay, months[(t.wMonth as usize + 11) % 12]);
+        self.today = crate::local_day();
+        let today = self.today;
+        let day = match self.page {
+            Page::History { year, end } => return self.load_history(year, end.unwrap_or(today)),
+            Page::Day(d) if d < today => d,
+            _ => {
+                self.page = Page::Today;
+                today
+            }
+        };
+        let past = day < today;
+        self.date = long_date(day, today);
         let list = std::fs::read_to_string(self.folder.join("applications.txt")).unwrap_or_default();
         self.any_app = !Approved::parse(&list).0.is_empty();
-        match store::day(&self.folder.join("journal.db"), midnight) {
+        match store::day(&self.folder.join("journal.db"), &range(day), past, &mut self.past) {
             Ok(r) => {
                 self.raw = r;
                 self.error = None;
@@ -264,7 +349,64 @@ impl Screen {
             Err(e) => self.error = Some(e),
         }
         let labels = &self.labels;
-        self.view = day::view(&self.raw, self.any_app, |vk| labels.get(&vk).cloned().unwrap_or("?".into()));
+        self.view = day::view(&self.raw, self.any_app, past, |vk| labels.get(&vk).cloned().unwrap_or("?".into()));
+        let go = |d| if d < today { Page::Day(d) } else { Page::Today };
+        self.around = [
+            self.raw.earlier.map(|m| go(local_day(m))),
+            past.then(|| self.raw.later.map_or(Page::Today, |m| go(local_day(m)))),
+        ];
+    }
+
+    fn load_history(&mut self, year: bool, end: i64) {
+        let days: Vec<i64> = (end - SPAN + 1..=end + 1).map(|d| utc_minute(d, 0)).collect();
+        match store::history(&self.folder.join("journal.db"), &days, end) {
+            Ok((mut raw, first)) => {
+                self.error = None;
+                raw.first = first.map(local_day);
+                let labels = &self.labels;
+                self.history = history::view(&raw, year, end, self.today, |vk| labels.get(&vk).cloned().unwrap_or("?".into()));
+                let step = if year { YEAR } else { MONTH };
+                let next = end + step;
+                self.around = [
+                    raw.first.filter(|f| *f < self.history.start).map(|_| Page::History { year, end: Some(end - step) }),
+                    (end < self.today).then_some(Page::History { year, end: (next < self.today).then_some(next) }),
+                ];
+            }
+            Err(e) => self.error = Some(e),
+        }
+        let start = if self.history.points.is_empty() { end } else { self.history.start };
+        let (from, to) = (civil(start), civil(end));
+        let with_year = |d: i64, show: bool| if show { format!("{} {}", short_date(d), civil(d).0) } else { short_date(d) };
+        self.date = format!("Du {} au {}", with_year(start, from.0 != to.0), with_year(end, from.0 != to.0 || to.0 != civil(self.today).0));
+    }
+
+    /// Change de page. Une page déjà affichée n'est pas relue.
+    fn go(&mut self, page: Page) {
+        if page != self.page {
+            self.page = page;
+            self.hover = None;
+            self.load();
+        }
+    }
+
+    /// Renvoie le dossier à ouvrir, hors emprunt.
+    fn click(&mut self, at: (f32, f32)) -> Option<PathBuf> {
+        match self.at(at)? {
+            Spot::Folder => return Some(self.folder.clone()),
+            Spot::Go(page) => self.go(page),
+            Spot::Point(i) => {
+                let p = *self.history.points.get(i)?;
+                // Une semaine s'ouvre au milieu d'un mois, un jour sur sa journée.
+                self.go(if p.from == p.to && !matches!(self.page, Page::History { year: true, .. }) {
+                    if p.from < self.today { Page::Day(p.from) } else { Page::Today }
+                } else {
+                    let end = p.from + 18;
+                    Page::History { year: false, end: (end < self.today).then_some(end) }
+                });
+            }
+            Spot::Key(_) => {}
+        }
+        None
     }
 
     fn name(&self, vk: u8) -> String {
@@ -292,22 +434,55 @@ impl Screen {
     fn draw(&mut self, t: ID2D1HwndRenderTarget, brush: ID2D1SolidColorBrush) -> Result<()> {
         use Align::*;
         let v = self.view.clone();
-        let hover = self.hover.and_then(|vk| Some((self.labels.get(&vk)?.clone(), v.keys.iter().find(|k| k.vk == vk)?.clone())));
+        let on = |s: Spot| self.hover == Some(s);
+        let hover = self.hover.and_then(|s| if let Spot::Key(vk) = s { Some(vk) } else { None }).and_then(|vk| Some((self.labels.get(&vk)?.clone(), v.keys.iter().find(|k| k.vk == vk)?.clone())));
         let pairs: Vec<_> = v.pairs.iter().map(|p| (format!("{} puis {}", self.name(p.0), self.name(p.1)), format!("{}\u{a0}ms", p.2))).collect();
         let mut p = Pen { ui: &mut self.ui, t, brush };
 
         // En-tête
-        p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
+        self.spots.clear();
+        let wide = p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
+        for (i, name) in ["‹", "›"].into_iter().enumerate() {
+            let r = rect(51.0 + wide + 16.0 + i as f32 * 34.0, 34.0, 28.0, 26.0);
+            let to = self.around[i].map(Spot::Go);
+            p.button(name, r, false, to.is_some_and(on), to.is_some())?;
+            self.spots.extend(to.map(|s| (r, s)));
+        }
+        let shown = match self.page { Page::History { year, .. } => Some(year), _ => None };
+        let mut left = 1185.0;
+        for (name, w, page, pressed) in [
+            ("Aujourd’hui", 104.0, Page::Today, false),
+            ("1 an", 58.0, Page::History { year: true, end: None }, shown == Some(true)),
+            ("30 jours", 80.0, Page::History { year: false, end: None }, shown == Some(false)),
+            ("Historique", 100.0, Page::History { year: false, end: None }, false),
+        ] {
+            // Le jour même, un seul bouton ; dans l'historique, le choix de la période.
+            if match name { "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some(), _ => shown.is_none() } {
+                continue;
+            }
+            left -= w;
+            let r = rect(left, 34.0, w, 26.0);
+            p.button(name, r, pressed, on(Spot::Go(page)), true)?;
+            self.spots.push((r, Spot::Go(page)));
+            left -= 8.0;
+        }
+        self.spots.push((FOLDER, Spot::Folder));
+        p.folder(1205.0, 37.0, if on(Spot::Folder) { INK } else { SOFT });
+        if on(Spot::Folder) {
+            p.text("Ouvrir le dossier des données", left - 405.0, 37.0, 400.0, 15.0, false, Right, INK)?;
+        } else if let Some(e) = &self.error {
+            p.text(&format!("Journal illisible pour le moment : {e}"), left - 505.0, 37.0, 500.0, 15.0, false, Right, 0x9E3208)?;
+        }
+        if shown.is_some() {
+            return draw_history(&mut p, &self.history, self.hover, &mut self.spots, &self.labels);
+        }
+        let past = self.page != Page::Today;
         let empty = v.total.keys == 0;
         p.text(&v.headline, 51.0, 62.0, if empty { 1100.0 } else { 800.0 }, 42.0, true, Left, INK)?;
-        p.folder(1205.0, 37.0, if self.on_folder { INK } else { SOFT });
-        if self.on_folder {
-            p.text("Ouvrir le dossier des données", 785.0, 37.0, 405.0, 15.0, false, Right, INK)?;
-        } else if let Some(e) = &self.error {
-            p.text(&format!("Journal illisible pour le moment : {e}"), 581.0, 37.0, 609.0, 15.0, false, Right, 0x9E3208)?;
-        }
         if empty {
-            let help = if self.any_app {
+            let help = if past {
+                ""
+            } else if self.any_app {
                 "La mesure démarre seule dès que tu écris dans une application autorisée."
             } else {
                 "Va dans l’application où tu écris, fais un clic droit sur le « D » près de l’horloge, puis choisis « Mesurer dans… »."
@@ -327,7 +502,6 @@ impl Screen {
         }
 
         // Clavier
-        self.spots.clear();
         for (i, (scans, left, right)) in ROWS.iter().enumerate() {
             let y = 193.0 + i as f32 * 71.0;
             let n = scans.len() as f32;
@@ -339,10 +513,10 @@ impl Screen {
                 match v.keys.iter().find(|k| k.vk == vk) {
                     Some(k) => {
                         let (bg, fg) = LEVELS[k.level];
-                        p.boxed(rect(r.left, y + 4.0, w, 60.0), 7.0, if self.hover == Some(vk) { INK } else { EDGE });
+                        p.boxed(rect(r.left, y + 4.0, w, 60.0), 7.0, if on(Spot::Key(vk)) { INK } else { EDGE });
                         p.boxed(r, 7.0, bg);
                         p.cap(&text, r, 22.0, true, fg)?;
-                        self.spots.push((r, vk));
+                        self.spots.push((r, Spot::Key(vk)));
                     }
                     None => {
                         p.boxed(r, 7.0, BLANK);
@@ -357,10 +531,10 @@ impl Screen {
                 p.text(&format!("{l} : {ms}\u{a0}ms en moyenne, {} frappes, {fixes}.", number(count)), 51.0, 485.0, 860.0, 15.0, true, Left, INK)?;
             }
             None if v.keys.is_empty() => {
-                p.text("Tes touches se coloreront après quelques paragraphes dans une application mesurée avec le détail par touche.", 51.0, 485.0, 860.0, 15.0, false, Left, SOFT)?;
+                p.text(if past { "Pas assez de détail par touche ce jour-là." } else { "Tes touches se coloreront après quelques paragraphes dans une application mesurée avec le détail par touche." }, 51.0, 485.0, 860.0, 15.0, false, Left, SOFT)?;
             }
             None => {
-                p.text("Temps pour atteindre chaque touche, depuis le début :", 51.0, 485.0, 420.0, 15.0, false, Left, SOFT)?;
+                p.text(if past { "Temps pour atteindre chaque touche, ce jour-là :" } else { "Temps pour atteindre chaque touche, depuis le début :" }, 51.0, 485.0, 420.0, 15.0, false, Left, SOFT)?;
                 for (x, level, name) in [(452.0, 0, "rapide"), (540.0, 2, "moyen"), (630.0, 4, "lent")] {
                     p.boxed(rect(x, 487.0, 16.0, 16.0), 4.0, LEVELS[level].0);
                     p.text(name, x + 23.0, 485.0, 70.0, 15.0, false, Left, SOFT)?;
@@ -369,10 +543,10 @@ impl Screen {
         }
 
         // Enchaînements lents
-        p.text("À travailler", 959.0, 193.0, 270.0, 21.0, true, Left, INK)?;
+        p.text(if past { "Tes enchaînements lents" } else { "À travailler" }, 959.0, 193.0, 270.0, 21.0, true, Left, INK)?;
         if pairs.is_empty() {
             p.rule(959.0, 231.0, 270.0);
-            p.text("Tes enchaînements lents apparaîtront ici quand tu auras tapé les mêmes lettres assez souvent.", 959.0, 243.0, 270.0, 17.0, false, Left, SOFT)?;
+            p.text(if past { "Aucun enchaînement assez fréquent ce jour-là." } else { "Tes enchaînements lents apparaîtront ici quand tu auras tapé les mêmes lettres assez souvent." }, 959.0, 243.0, 270.0, 17.0, false, Left, SOFT)?;
         }
         for (i, (name, ms)) in pairs.iter().enumerate() {
             let y = 231.0 + i as f32 * 45.0;
@@ -381,7 +555,7 @@ impl Screen {
             p.text(ms, 1129.0, y + 11.0, 100.0, 17.0, false, Right, SOFT)?;
         }
         if let Some(ms) = v.other_pairs {
-            p.text(&format!("Tes autres enchaînements prennent {ms}\u{a0}ms en moyenne."), 959.0, 376.0, 270.0, 17.0, false, Left, SOFT)?;
+            p.text(&format!("Tes autres enchaînements {} {ms}\u{a0}ms en moyenne.", if past { "ont pris" } else { "prennent" }), 959.0, 376.0, 270.0, 17.0, false, Left, SOFT)?;
         }
 
         // Journée
@@ -418,7 +592,7 @@ impl Screen {
         }
         if lines.is_empty() {
             p.rule(889.0, 574.0, 340.0);
-            p.text("Aucune application aujourd’hui.", 889.0, 586.0, 340.0, 17.0, false, Left, SOFT)?;
+            p.text(if past { "Aucune application ce jour-là." } else { "Aucune application aujourd’hui." }, 889.0, 586.0, 340.0, 17.0, false, Left, SOFT)?;
         }
         for (i, (name, what)) in lines.iter().enumerate() {
             let y = 574.0 + i as f32 * 44.0;
@@ -430,9 +604,130 @@ impl Screen {
         Ok(())
     }
 
-    fn at(&self, at: (f32, f32)) -> Option<u8> {
+    fn at(&self, at: (f32, f32)) -> Option<Spot> {
         self.spots.iter().find(|(r, _)| inside(r, at)).map(|s| s.1)
     }
+}
+
+/// Courbe de vitesse posée sur une rangée de touches, une par jour ou par semaine,
+/// puis ce qui progresse et ce qui résiste.
+fn draw_history(p: &mut Pen, v: &history::View, hover: Option<Spot>, spots: &mut Vec<(D2D_RECT_F, Spot)>, labels: &HashMap<u8, String>) -> Result<()> {
+    use Align::*;
+    p.text(&v.headline, 51.0, 62.0, if v.help.is_some() { 1100.0 } else { 800.0 }, 42.0, true, Left, INK)?;
+    if let Some(help) = &v.help {
+        p.text(help, 51.0, 122.0, 1100.0, 19.0, false, Left, SOFT)?;
+    } else if v.total.keys > 0 {
+        let (speed, name) = if v.recent.ms >= 60_000 { (v.recent.speed(), "mots/min sur 7 jours") } else { (v.total.speed(), "mots/min en moyenne") };
+        p.text(&number(speed), 880.0, 98.0, 200.0, 34.0, true, Left, INK)?;
+        p.text(name, 880.0, 140.0, 215.0, 16.0, false, Left, SOFT)?;
+        p.text(&number(v.total.words), 1064.0, 98.0, 160.0, 34.0, true, Left, INK)?;
+        p.text(if v.points.len() > 40 { "mots en 52 semaines" } else { "mots en 30 jours" }, 1064.0, 140.0, 185.0, 16.0, false, Left, SOFT)?;
+    }
+    if v.points.is_empty() {
+        return Ok(());
+    }
+
+    // Courbe
+    let (x0, top, bottom) = (95.0, 200.0, 392.0);
+    let step = 1134.0 / v.points.len() as f32;
+    let speeds: Vec<u64> = v.points.iter().filter_map(Point::speed).collect();
+    let (lo, hi, tick) = history::axis(speeds.iter().min().copied().unwrap_or(40), speeds.iter().max().copied().unwrap_or(60));
+    let y = |s: u64| bottom - (s - lo) as f32 / (hi - lo) as f32 * (bottom - top);
+    for s in (lo..=hi).step_by(tick as usize) {
+        p.rule(x0, y(s), 1134.0);
+        if !speeds.is_empty() {
+            p.text(&s.to_string(), 41.0, y(s) - 9.0, 42.0, 14.0, false, Right, SOFT)?;
+        }
+    }
+    let weekly = v.points.len() > 40;
+    let at: Vec<_> = v.points.iter().enumerate().filter_map(|(i, q)| Some((i, D2D_POINT_2F { x: x0 + (i as f32 + 0.5) * step, y: y(q.speed()?) }))).collect();
+    let over = match hover { Some(Spot::Point(i)) => Some(i), _ => None };
+    if let Some((_, q)) = at.iter().find(|a| Some(a.0) == over) {
+        p.boxed(rect(q.x - 0.5, q.y, 1.0, 412.0 - q.y), 0.0, EDGE);
+    }
+    for w in at.windows(2) {
+        p.line(w[0].1, w[1].1, 2.5);
+    }
+    for (i, q) in &at {
+        p.dot(*q, if weekly { 3.5 } else { 4.5 }, INK);
+        if over == Some(*i) {
+            p.dot(*q, 7.0, INK);
+            p.dot(*q, 4.0, LEVELS[0].0);
+        }
+    }
+    let gap = if weekly { 2.0 } else { 3.0 };
+    let mut next = 0.0;
+    for (i, q) in v.points.iter().enumerate() {
+        let x = x0 + i as f32 * step;
+        let r = rect(x + gap, 412.0, step - 2.0 * gap, 36.0);
+        let d = civil(q.from).2;
+        let name = if weekly { String::new() } else { d.to_string() };
+        if q.sum.keys > 0 {
+            p.boxed(D2D_RECT_F { top: r.top + 3.0, bottom: r.bottom + 3.0, ..r }, 5.0, if over == Some(i) { INK } else { EDGE });
+            p.boxed(r, 5.0, LEVELS[0].0);
+            p.cap(&name, r, 14.0, true, INK)?;
+            spots.push((rect(x, top - 10.0, step, 262.0), Spot::Point(i)));
+        } else {
+            p.boxed(r, 5.0, BLANK);
+            p.cap(&name, r, 14.0, false, BLANK_INK)?;
+        }
+        // Mois : au début, puis à chaque premier du mois, sans se chevaucher.
+        let turns = civil(q.to).1 != civil(q.from - 1).1;
+        let soon = i == 0 && v.points.iter().skip(1).take(3).any(|n| civil(n.to).1 != civil(n.from - 1).1);
+        if (turns || i == 0) && !soon && x >= next {
+            let (_, m, _) = civil(q.to);
+            let short = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+            next = x + 8.0 + p.text(short[m as usize - 1], x + gap, 456.0, 90.0, 14.0, false, Left, SOFT)?;
+        }
+    }
+    match over.and_then(|i| v.points.get(i)) {
+        Some(q) => {
+            let when = if weekly { format!("Semaine du {}", short_date(q.from)) } else { long_date(q.from, q.from) };
+            let what = match q.speed() { Some(s) => format!("{s}\u{a0}mots/min, "), None => String::new() };
+            p.text(&format!("{when} : {what}{} en {}.", words(q.sum.words), duration(q.sum.ms)), 51.0, 485.0, 1100.0, 15.0, true, Left, INK)?;
+        }
+        None if v.total.keys == 0 => {}
+        None => {
+            p.text(if weekly { "Vitesse en mots/min, semaine par semaine. Clique sur une semaine pour voir ses jours." } else { "Vitesse en mots/min, jour par jour. Clique sur un jour pour le revoir." }, 51.0, 485.0, 1100.0, 15.0, false, Left, SOFT)?;
+        }
+    }
+
+    // Évolution
+    let none = if v.compared {
+        ["Pas de progrès net sur ces 7 jours.", "Aucune touche ne résiste."]
+    } else {
+        ["Tes progrès apparaîtront ici après une à deux semaines d’écriture dans une application mesurée avec le détail par touche.",
+         "Tes touches lentes qui ne bougent pas apparaîtront ici."]
+    };
+    for (x, title, rows, none) in [(51.0, "Ce qui progresse", &v.better, none[0]), (680.0, "Ce qui résiste", &v.stuck, none[1])] {
+        p.text(title, x, 537.0, 300.0, 21.0, true, Left, INK)?;
+        if rows.is_empty() {
+            p.rule(x, 574.0, 549.0);
+            p.text(none, x, 586.0, 549.0, 17.0, false, Left, SOFT)?;
+        }
+        for (i, t) in rows.iter().enumerate() {
+            draw_trend(p, x, 574.0 + i as f32 * 38.0, t, labels)?;
+        }
+    }
+    if v.compared {
+        p.text("Temps moyen sur 7 jours, comparé aux 4 semaines d’avant.", 51.0, 735.0, 900.0, 15.0, false, Left, SOFT)?;
+    }
+    Ok(())
+}
+
+fn draw_trend(p: &mut Pen, x: f32, y: f32, t: &Trend, labels: &HashMap<u8, String>) -> Result<()> {
+    p.rule(x, y, 549.0);
+    let (bg, fg) = LEVELS[t.level];
+    for (i, vk) in [t.first, t.second].into_iter().filter(|vk| *vk != 0).enumerate() {
+        let r = rect(x + i as f32 * 34.0, y + 5.0, 28.0, 26.0);
+        p.boxed(D2D_RECT_F { top: r.top + 3.0, bottom: r.bottom + 3.0, ..r }, 5.0, EDGE);
+        p.boxed(r, 5.0, bg);
+        p.cap(labels.get(&vk).map_or("?", |l| l), r, 15.0, true, fg)?;
+    }
+    p.text(&format!("{}\u{a0}ms, puis {}\u{a0}ms", t.before, t.now), x + 90.0, y + 8.0, 300.0, 17.0, false, Align::Left, SOFT)?;
+    let change = match t.change() { 0 => "stable".into(), c if c < 0 => format!("−{}\u{a0}ms", -c), c => format!("+{c}\u{a0}ms") };
+    p.text(&change, x + 399.0, y + 8.0, 150.0, 17.0, true, Align::Right, INK)?;
+    Ok(())
 }
 
 /// Échelle et décalage pour centrer la maquette dans la fenêtre.
@@ -478,10 +773,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         WM_MOUSEMOVE | WM_MOUSELEAVE => {
             let changed = with(|s| {
                 let at = if m == WM_MOUSEMOVE { point(h, l) } else { None };
-                let now = (at.and_then(|at| s.at(at)), at.is_some_and(|at| inside(&FOLDER, at)));
-                let before = (s.hover, s.on_folder);
-                (s.hover, s.on_folder) = now;
-                before != now
+                let now = at.and_then(|at| s.at(at));
+                std::mem::replace(&mut s.hover, now) != now
             });
             if m == WM_MOUSEMOVE {
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -493,15 +786,27 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 redraw();
             }
         }
-        WM_LBUTTONDOWN if point(h, l).is_some_and(|at| inside(&FOLDER, at)) => {
+        WM_LBUTTONDOWN => {
             // Hors emprunt : l'ouverture peut relancer la boucle de messages.
-            if let Some(folder) = with(|s| s.folder.clone()) {
+            if let Some(folder) = point(h, l).and_then(|at| with(|s| s.click(at)).flatten()) {
                 crate::open_folder(h, &folder);
             }
+            redraw();
+        }
+        WM_SETCURSOR if l.0 as u32 & 0xFFFF == HTCLIENT && with(|s| s.hover.is_some_and(|s| !matches!(s, Spot::Key(_)))) == Some(true) => {
+            unsafe {
+                SetCursor(LoadCursorW(None, IDC_HAND).unwrap_or_default());
+            }
+            return LRESULT(1);
+        }
+        WM_KEYDOWN if [VK_LEFT.0, VK_RIGHT.0].contains(&(w.0 as u16)) => {
+            with(|s| if let Some(page) = s.around[(w.0 as u16 == VK_RIGHT.0) as usize] { s.go(page) });
+            redraw();
         }
         // La minuterie sert au changement de jour ; pendant la frappe, la mesure prévient.
         WM_TIMER | MSG_REFRESH => {
-            if !unsafe { IsIconic(h) }.as_bool() {
+            // En direct, seule la page du jour change.
+            if !unsafe { IsIconic(h) }.as_bool() && (m == WM_TIMER || with(|s| s.page == Page::Today) == Some(true)) {
                 with(Screen::load);
                 redraw();
             }
@@ -545,7 +850,8 @@ pub fn run(folder: &Path) -> Result<()> {
         }
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
-            error: None, date: String::new(), labels, spots: vec![], hover: None, on_folder: false,
+            error: None, date: String::new(), labels, spots: vec![], hover: None,
+            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), around: [None; 2],
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));
@@ -563,7 +869,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let k = dpi.min(aw * 0.94 / W).min(ah * 0.9 / H);
         let (cw, ch) = ((W * k) as i32, (H * k) as i32 + 40);
         let h = CreateWindowExW(
-            WINDOW_EX_STYLE(0), CLASS, &HSTRING::from("Déclic, aujourd’hui"), WS_OVERLAPPEDWINDOW,
+            WINDOW_EX_STYLE(0), CLASS, &HSTRING::from("Déclic"), WS_OVERLAPPEDWINDOW,
             area.left + (aw as i32 - cw) / 2, area.top + (ah as i32 - ch) / 2, cw, ch, None, None, instance, None,
         )?;
         // Barre de titre de la couleur du fond (Windows 11, sans effet avant).
