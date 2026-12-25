@@ -82,3 +82,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/stats.rs`, `src/store.rs` | Totaux et journal |
 | `src/day.rs`, `src/screen.rs` | Contenu et dessin de l'écran « Aujourd'hui » |
 | `src/main.rs` | Écoute du clavier, icône et menu |
+
+## Licence
+
+Déclic est distribué sous [licence MIT](LICENSE). La police Rethink Sans, incluse dans le programme, reste sous sa propre licence, la [SIL Open Font License](assets/RethinkSans-OFL.txt).

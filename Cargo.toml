@@ -3,6 +3,7 @@ name = "declic"
 version = "2.0.0"
 edition = "2024"
 description = "Journal de frappe local, léger et respectueux de la vie privée"
+license = "MIT"
 
 [features]
 # Réservé aux tests : accepte les touches simulées et un dossier de données à part.
