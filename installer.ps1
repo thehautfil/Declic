@@ -1,0 +1,94 @@
+﻿# Installe Déclic pour l'utilisateur courant et le lance avec Windows.
+# Relancer ce script met à jour la version installée. Aucun droit administrateur requis.
+#
+#   .\installer.ps1                 installe ou met à jour
+#   .\installer.ps1 -Desinstaller   retire le programme, garde le journal
+param([switch]$Desinstaller)
+$ErrorActionPreference = 'Stop'
+
+$dossier = Join-Path $env:LOCALAPPDATA 'Programs\Declic'
+$exe = Join-Path $dossier 'declic.exe'
+$raccourci = Join-Path ([Environment]::GetFolderPath('Startup')) 'Declic.lnk'
+$copie = Join-Path $dossier 'ancien-demarrage.lnk'
+$shell = New-Object -ComObject WScript.Shell
+
+Add-Type -Namespace Declic -Name Fenetre -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string classe, IntPtr titre);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
+'@
+
+function Close-Declic([string]$nom) {
+    # Fermeture normale (WM_CLOSE) : les derniers totaux sont enregistrés avant de quitter.
+    foreach ($classe in "$nom-ecran", $nom) {
+        $h = [Declic.Fenetre]::FindWindow($classe, [IntPtr]::Zero)
+        if ($h -ne [IntPtr]::Zero) { [void][Declic.Fenetre]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+    }
+    for ($i = 0; $i -lt 50; $i++) {
+        if ([Declic.Fenetre]::FindWindow($nom, [IntPtr]::Zero) -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300; return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "$nom ne se ferme pas. Quitte-le depuis son icône, puis relance ce script."
+}
+
+function Test-NotreRaccourci { (Test-Path $raccourci) -and $shell.CreateShortcut($raccourci).TargetPath -eq $exe }
+
+if ($Desinstaller) {
+    Close-Declic 'Declic'
+    if (Test-NotreRaccourci) { Remove-Item $raccourci }
+    if (Test-Path $exe) { Remove-Item $exe }
+    Write-Host "Déclic est retiré. Ton journal reste dans $env:LOCALAPPDATA\Declic."
+    if (Test-Path $copie) { Write-Host "L'ancien raccourci de démarrage est toujours dans $copie." }
+    return
+}
+
+$source = @("$PSScriptRoot\declic.exe", "$PSScriptRoot\target\release\declic.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $source) { throw 'declic.exe est introuvable. Place-le à côté de ce script, ou lance : cargo build --release' }
+
+New-Item -ItemType Directory -Force $dossier | Out-Null
+Close-Declic 'Declic'
+Copy-Item $source $exe -Force
+
+# Déclic s'appelait WinWPM : reprendre son journal, puis le remplacer.
+$ancienExe = Join-Path $env:LOCALAPPDATA 'Programs\WinWPM\winwpm.exe'
+$ancienRaccourci = Join-Path ([Environment]::GetFolderPath('Startup')) 'WinWPM.lnk'
+$anciennesDonnees = Join-Path $env:LOCALAPPDATA 'WinWPM'
+$donnees = Join-Path $env:LOCALAPPDATA 'Declic'
+Close-Declic 'WinWPM'
+if (Test-Path $anciennesDonnees) {
+    if (Test-Path $donnees) {
+        Write-Warning "Un journal Déclic existe déjà : celui de WinWPM reste dans $anciennesDonnees."
+    } else {
+        Move-Item $anciennesDonnees $donnees
+        Write-Host 'Le journal et les applications autorisées de WinWPM sont repris.'
+    }
+}
+if (Test-Path $ancienRaccourci) {
+    if ($shell.CreateShortcut($ancienRaccourci).TargetPath -ne $ancienExe) {
+        Copy-Item $ancienRaccourci $copie -Force
+        Write-Host "L'ancien raccourci de démarrage est remplacé. Copie : $copie"
+    }
+    Remove-Item $ancienRaccourci
+}
+if (Test-Path $ancienExe) { Remove-Item $ancienExe }
+
+$l = $shell.CreateShortcut($raccourci)
+$l.TargetPath = $exe
+$l.Arguments = ''
+$l.WorkingDirectory = $dossier
+$l.Description = 'Déclic, journal de frappe'
+$l.Save()
+
+# Lancement par le raccourci lui-même, comme le fera Windows.
+Start-Process explorer.exe "`"$raccourci`""
+for ($i = 0; $i -lt 50 -and [Declic.Fenetre]::FindWindow('Declic', [IntPtr]::Zero) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
+if ([Declic.Fenetre]::FindWindow('Declic', [IntPtr]::Zero) -eq [IntPtr]::Zero) { throw "Déclic est installé dans $dossier mais n'a pas démarré." }
+Write-Host "Déclic est installé dans $dossier et tourne."
+
+# Windows retient à part les programmes désactivés : ne pas passer outre, mais le dire.
+$cle = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'
+$etat = (Get-ItemProperty $cle -ErrorAction SilentlyContinue).'Declic.lnk'
+if ($etat -and ($etat[0] -band 1)) {
+    Write-Warning 'Windows a désactivé son démarrage. Réactive Déclic dans le Gestionnaire des tâches, onglet Applications de démarrage.'
+} else {
+    Write-Host 'Il se lancera à chaque ouverture de session.'
+}

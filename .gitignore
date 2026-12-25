@@ -1,0 +1,10 @@
+/target/
+__pycache__/
+
+# Données personnelles : elles restent dans %LOCALAPPDATA%\Declic, jamais ici.
+*.db
+*.db-*
+*.sqlite*
+applications.txt
+*.log
+*.lnk

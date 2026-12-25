@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Essai Declic</title>
+<p><input id="a" aria-label="Message" autofocus size="60">
+<p><input id="b" aria-label="Champ B" type="password">
+<p><input id="c" aria-label="Champ C" type="password">
+<p><input id="d" aria-label="Champ D" type="password">
+<p><textarea id="e" aria-label="Notes"></textarea>
+<iframe id="v" srcdoc="<!doctype html><title>Coffre Bitwarden</title><input id=f aria-label=Rechercher>"></iframe>
+<script>
+// F6 : va dans un coffre intégré, sans changer le titre de la fenêtre. F7 : quitte puis reprend le premier champ. F9 : « afficher le mot de passe ». F8 : titre du coffre. Champ D : retour auto après 4 touches.
+const $ = i => document.getElementById(i);
+addEventListener("keydown", e => {
+  if (e.key == "F9") { $("c").type = "text"; e.preventDefault(); }
+  if (e.key == "F6") { const f = $("v").contentDocument.getElementById("f"); f.addEventListener("input", () => { inner = f.value.length; show(); }); $("v").contentWindow.focus(); f.focus(); e.preventDefault(); }
+  if (e.key == "F7") { $("e").focus(); $("a").focus(); e.preventDefault(); }
+  if (e.key == "F8") { vault = vault ? "" : "Bitwarden "; show(); e.preventDefault(); }
+});
+// Le titre donne la longueur de chaque champ : preuve que les touches y sont arrivées.
+let vault = "", inner = 0;
+const show = () => document.title = vault + "Essai Declic " + [..."abcde"].map(i => i + $(i).value.length).join(" ") + " f" + inner;
+addEventListener("input", show); show();
+$("d").addEventListener("input", () => { if ($("d").value.length == 4) $("a").focus(); });
+</script>

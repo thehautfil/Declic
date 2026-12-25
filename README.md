@@ -1,0 +1,84 @@
+# Déclic
+
+Journal de frappe automatique pour Windows : combien tu écris, à quelle vitesse, et quelles touches te ralentissent.
+
+![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
+
+Un seul programme d'environ 600 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
+
+## Installation
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer.ps1
+```
+
+Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et le fait démarrer avec Windows. Le relancer après une compilation met la version installée à jour. S'il trouve WinWPM, l'ancien nom de Déclic, il reprend son journal et ses applications autorisées, puis le remplace.
+
+- **Sur un autre PC** : copier seulement `declic.exe` et `installer.ps1` dans un même dossier, puis lancer la commande. Ni Rust ni Python ne sont nécessaires.
+- **Suspendre le démarrage** : Gestionnaire des tâches → *Applications de démarrage* → Déclic → Désactiver.
+- **Désinstaller** : même commande avec `-Desinstaller` à la fin. Le journal est conservé.
+
+## Utilisation
+
+1. L'icône « D » apparaît près de l'horloge, éventuellement sous la flèche `^`.
+2. Aller dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
+3. La mesure démarre et s'arrête seule. **Clic gauche** sur l'icône : l'écran « Aujourd'hui ».
+
+## L'écran « Aujourd'hui »
+
+Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout ton clavier : plus une touche est rouge, plus elle est lente **par rapport à ta touche médiane**. Survole une touche pour ses chiffres. `Échap` ferme la fenêtre.
+
+- La comparaison avec « d'habitude » apparaît après 3 jours d'écriture, sur les 14 derniers jours.
+- Une touche se colore à partir de 20 frappes. Les hésitations de plus de 0,7 s ne comptent pas dans le détail par touche.
+- Un mot par minute vaut 5 frappes ; « mots écrits » compte les vrais mots.
+- Tant qu'il est affiché, il suit ta frappe en direct, environ une fois par seconde. Un mot compte une fois terminé (espace ou entrée).
+- L'écran est un processus à part : fermé, il ne consomme rien.
+
+Au départ, **aucune application n'est mesurée**. Les données sont dans `%LOCALAPPDATA%\Declic` : `applications.txt` (liste modifiable à la main) et `journal.db` (SQLite). Chaque PC a son propre journal.
+
+## Ce qui est protégé
+
+- **Application non autorisée** (jeux compris) : le clavier n'est pas écouté du tout.
+- **Toujours refusés, même autorisés par erreur** : Bitwarden et les autres gestionnaires de mots de passe, les pages et fenêtres dont le titre contient « Bitwarden », les jeux des dossiers Steam, Epic, Riot, GOG, Xbox, etc.
+- **Champs de mot de passe** : contrôlés avant et après la frappe. Dans le doute, rien n'est compté. Un mot de passe affiché en clair reste refusé.
+- **Touches simulées** (saisie automatique de Bitwarden, Espanso) : ignorées.
+- **Navigateurs et terminaux** : vitesse et volume seulement, jamais le détail par touche.
+- **Sur le disque** : des totaux par minute, par touche et par paire de touches, jamais le texte. Une paire vue moins de 10 fois depuis le lancement n'est pas écrite.
+
+## Limites connues
+
+- Un site qui affiche un mot de passe en clair dès le départ, dans un champ sans nom parlant, n'est pas reconnaissable. Même chose pour un mot de passe tapé dans un terminal. Seuls le nombre de touches et la vitesse seraient alors comptés, sauf dans un terminal intégré à un éditeur mesuré avec le détail par touche.
+- Une application qui ne déclare pas ses champs à Windows n'est pas mesurée, même si l'icône est bleue.
+- Lire le champ actif active les fonctions d'accessibilité de l'application mesurée. Relevé unique dans Firefox pendant la frappe : environ 4 points de CPU (d'un cœur) et 170 Mo de plus. Rien de net dans VSCodium.
+- Dans Firefox, le premier champ actif après l'ouverture peut ne pas être mesuré avant un changement de champ.
+
+## Compiler et tester
+
+Rust suffit (`winget install Rustlang.Rustup`, variante `x86_64-pc-windows-gnu`), sans les outils C++ de Microsoft.
+
+```powershell
+cargo build --release   # produit target\release\declic.exe
+cargo test --lib        # règles de protection et calculs
+```
+
+L'essai réel simule des touches dans Firefox et VSCodium avec des profils temporaires (ne pas toucher au clavier pendant environ une minute, `pywin32` requis) :
+
+```powershell
+cargo build --features essai
+python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
+```
+
+`tests\reel\ecran.py`, avec les mêmes arguments, ouvre l'écran sur des journées inventées et en enregistre des images.
+
+`tests\reel\direct.py` vérifie que l'écran suit la frappe en direct et mesure ce que cela coûte.
+
+La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
+
+| Fichier | Rôle |
+|---|---|
+| `src/policy.rs` | Où la mesure est permise |
+| `src/capture.rs` | Attente des touches jusqu'à confirmation du champ |
+| `src/field.rs` | Lecture du champ actif auprès de Windows |
+| `src/stats.rs`, `src/store.rs` | Totaux et journal |
+| `src/day.rs`, `src/screen.rs` | Contenu et dessin de l'écran « Aujourd'hui » |
+| `src/main.rs` | Écoute du clavier, icône et menu |

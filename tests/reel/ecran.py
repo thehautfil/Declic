@@ -1,0 +1,75 @@
+"""Ouvre l'écran sur des journaux inventés et enregistre une image de chaque cas.
+
+Usage : python ecran.py <declic.exe compilé avec --features essai> <dossier temporaire>
+"""
+import ctypes, os, pathlib, sqlite3, subprocess, sys, time
+import win32con, win32gui, win32process, win32ui
+from PIL import Image
+
+exe, tmp = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
+ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+now = time.localtime(); midnight = int(time.time()) // 60 - now.tm_hour * 60 - now.tm_min
+DAY = [(8, 120, 52), (9, 410, 60), (10, 690, 71), (11, 380, 62), (14, 460, 58), (15, 350, 55), (16, 236, 47), (17, 200, 46)]
+MS = dict(A=132, Z=196, E=118, R=136, T=130, Y=171, U=128, I=126, O=139, P=188, Q=214, S=124, D=134, F=150, G=158, H=163,
+          J=149, K=176, L=133, M=181, W=236, X=228, C=146, V=151, B=172, N=125)
+MS.update({"2": 168, "7": 201, "9": 252, "0": 219, "4": 177}); MS["\xbc"] = 160; MS["\xc0"] = 261
+
+def journal(name, hours, apps, before=0, keys=True, listed=True):
+    d = tmp / name; d.mkdir(parents=True, exist_ok=True); (d / "journal.db").unlink(missing_ok=True)
+    (d / "applications.txt").write_text("obsidian.exe = complet\n" if listed else "", "utf-8")
+    c = sqlite3.connect(d / "journal.db")
+    c.executescript("""CREATE TABLE minutes(minute INTEGER NOT NULL, app TEXT NOT NULL, keys INTEGER NOT NULL, words INTEGER NOT NULL,
+      corrections INTEGER NOT NULL, active_ms INTEGER NOT NULL, PRIMARY KEY(minute, app)) WITHOUT ROWID;
+      CREATE TABLE key_stats(vk INTEGER PRIMARY KEY, count INTEGER NOT NULL, total_ms INTEGER NOT NULL, corrected INTEGER NOT NULL);
+      CREATE TABLE pair_stats(first INTEGER NOT NULL, second INTEGER NOT NULL, count INTEGER NOT NULL, total_ms INTEGER NOT NULL,
+      PRIMARY KEY(first, second)) WITHOUT ROWID;""")
+    for h, words, speed in hours:
+        for i, (app, part) in enumerate(apps):
+            w = round(words * part)
+            c.execute("INSERT INTO minutes VALUES(?,?,?,?,?,?)", (midnight + h * 60 + i, app, w * 5, w, w // 3, w * 60000 // speed))
+    for d_ in range(1, before + 1):
+        c.execute("INSERT INTO minutes VALUES(?,?,?,?,?,?)", (midnight - d_ * 1440 + 600, "obsidian.exe", 5400, 1080, 90, 1200000))
+    if keys:
+        for k, ms in MS.items(): c.execute("INSERT INTO key_stats VALUES(?,?,?,?)", (ord(k), 84, 84 * ms, 3))
+        for a, b, ms in [("E", "Z", 264), ("A", "Q", 241), ("M", "P", 232), ("E", "S", 150), ("L", "E", 154)]:
+            c.execute("INSERT INTO pair_stats VALUES(?,?,?,?)", (ord(a), ord(b), 40, 40 * ms))
+    c.commit(); c.close(); return d
+
+def shot(h, path):
+    l, t, r, b = win32gui.GetWindowRect(h); w, hh = r - l, b - t
+    dc = win32gui.GetWindowDC(h); a = win32ui.CreateDCFromHandle(dc); m = a.CreateCompatibleDC(); bmp = win32ui.CreateBitmap()
+    bmp.CreateCompatibleBitmap(a, w, hh); m.SelectObject(bmp); ctypes.windll.user32.PrintWindow(h, m.GetSafeHdc(), 2)
+    Image.frombuffer("RGB", (w, hh), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1).save(path)
+    win32gui.DeleteObject(bmp.GetHandle()); m.DeleteDC(); a.DeleteDC(); win32gui.ReleaseDC(h, dc)
+
+three = [("obsidian.exe", .5), ("firefox.exe", .27), ("vscodium.exe", .23)]
+many = [(f"application-au-nom-long-{i}.exe", 1 / 7) for i in range(7)]
+cases = {
+    "normale": journal("normale", DAY, three, before=5),
+    "premier-jour": journal("premier-jour", DAY[:2], three[:1], keys=False),
+    "vide": journal("vide", [], [], keys=False, listed=False),
+    "chargee": journal("chargee", [(h, 900 + h * 37, 40 + h * 3) for h in range(24)], many, before=4),
+}
+for name, folder in cases.items():
+    t = time.perf_counter()
+    p = subprocess.Popen([exe, "--ecran"], env={**os.environ, "DECLIC_ESSAI": str(folder)})
+    h = 0
+    while not h and time.perf_counter() - t < 5:
+        h = win32gui.FindWindow("Declic-ecran-essai", None); time.sleep(.005)
+    if not h: raise SystemExit(f"{name} : la fenêtre ne s'ouvre pas")
+    ready = time.perf_counter() - t; time.sleep(.6)
+    if name == "normale":
+        x, y, r, b = win32gui.GetClientRect(h); s = min(r / 1280, b / 780); ox, oy = (r - 1280 * s) / 2, (b - 780 * s) / 2
+        shot(h, tmp / "normale.png")
+        old = win32gui.GetCursorPos(); win32gui.SetWindowPos(h, win32con.HWND_TOPMOST, 0, 0, 0, 0, 3)
+        ctypes.windll.user32.SetCursorPos(*win32gui.ClientToScreen(h, (int(ox + 685 * s), int(oy + 220 * s)))); time.sleep(.3)
+        shot(h, tmp / "survol.png"); ctypes.windll.user32.SetCursorPos(*old)
+        win32gui.SetWindowPos(h, 0, 0, 0, 820, 540, win32con.SWP_NOMOVE | win32con.SWP_NOZORDER); time.sleep(.2)
+        shot(h, tmp / "petite.png")
+    else:
+        shot(h, tmp / f"{name}.png")
+    m, cpu = win32process.GetProcessMemoryInfo(p._handle), win32process.GetProcessTimes(p._handle)
+    print(f"{name:13} ouverte en {ready * 1000:.0f} ms, RAM {m['WorkingSetSize'] / 1e6:.0f} Mo, privée {m['PagefileUsage'] / 1e6:.0f} Mo, "
+          f"CPU total {(cpu['KernelTime'] + cpu['UserTime']) / 1e4:.0f} ms")
+    win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0)
+    if p.wait(5): raise SystemExit(f"{name} : code de sortie {p.returncode}")

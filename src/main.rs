@@ -1,0 +1,579 @@
+//! Déclic : mesure la frappe en arrière-plan, uniquement dans les applications autorisées.
+//! Hors de celles-ci, le clavier n'est pas écouté du tout.
+#![cfg_attr(not(feature = "essai"), windows_subsystem = "windows")]
+
+mod field;
+mod screen;
+
+use std::{
+    cell::RefCell, ffi::c_void, fs, mem::size_of, path::PathBuf,
+    sync::mpsc::{Sender, channel}, time::{Instant, SystemTime, UNIX_EPOCH},
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime, Threading::*},
+        UI::{Accessibility::*, Input::{KeyboardAndMouse::*, *}, Shell::*, WindowsAndMessaging::*},
+    },
+    core::{HSTRING, PCWSTR, PWSTR, w},
+};
+use declic::{
+    capture::{Gate, Key, Outcome, classify},
+    policy::{self, Approved, Mode},
+    stats::{Totals, wpm},
+    store,
+};
+
+const SCREEN_ARG: &str = "--ecran";
+const ESSAI: bool = cfg!(feature = "essai");
+const MSG_TRAY: u32 = WM_APP + 1;
+const MSG_FIELD: u32 = WM_APP + 2;
+/// L'écran demande les derniers chiffres.
+const MSG_FLUSH: u32 = WM_APP + 3;
+/// Nom de la fenêtre invisible qui mesure.
+const NAME: PCWSTR = if ESSAI { w!("Declic-essai") } else { w!("Declic") };
+const TIMER_CHECK: usize = 1;
+const TIMER_SAVE: usize = 2;
+const TIMER_WATCH: usize = 3;
+const CHECK_MS: u32 = 500;
+const SAVE_MS: u32 = 60_000;
+/// Rythme d'écriture tant que l'écran est affiché.
+const LIVE_MS: u32 = 500;
+/// Windows omet parfois de signaler un changement de fenêtre : filet de sécurité.
+const WATCH_MS: u32 = 2000;
+const VK_TAB_CODE: u16 = 0x09;
+
+const CMD_APPROVE: usize = 1;
+const CMD_DETAIL: usize = 2;
+const CMD_PAUSE: usize = 3;
+const CMD_FOLDER: usize = 4;
+const CMD_QUIT: usize = 5;
+const CMD_SCREEN: usize = 6;
+
+/// Application autorisée, au premier plan, dont le clavier est écouté.
+struct Armed {
+    window: isize,
+    exe: String,
+    mode: Mode,
+    web: bool,
+    focus_hook: HWINEVENTHOOK,
+}
+
+struct App {
+    window: HWND,
+    folder: PathBuf,
+    approved: Approved,
+    paused: bool,
+    armed: Option<Armed>,
+    /// Dernière fenêtre évaluée.
+    front: isize,
+    /// Dernière application vue, pour le menu : (chemin, titre).
+    seen: Option<(String, String)>,
+    gate: Gate,
+    totals: Totals,
+    down: [bool; 256],
+    checks: Sender<field::Request>,
+    clock: Instant,
+    save_timer: bool,
+    save_error: Option<String>,
+    icons: [HICON; 2],
+    taskbar_created: u32,
+}
+
+thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+impl App {
+    fn now(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
+
+    fn list_path(&self) -> PathBuf {
+        self.folder.join("applications.txt")
+    }
+
+    fn journal(&self) -> PathBuf {
+        self.folder.join("journal.db")
+    }
+
+    fn reload(&mut self) {
+        // Fichier absent ou illisible : aucune application autorisée.
+        self.approved = Approved::parse(&fs::read_to_string(self.list_path()).unwrap_or_default());
+    }
+
+    /// Réévalue la fenêtre au premier plan : écoute, ou coupe l'écoute.
+    fn look(&mut self) {
+        let front = unsafe { GetForegroundWindow() };
+        self.front = front.0 as isize;
+        let mut pid = 0;
+        let thread = unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+        if thread != 0 && pid == unsafe { GetCurrentProcessId() } {
+            return self.disarm();
+        }
+        let path = process_path(pid);
+        let title = field::window_title(front);
+        let full = unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN);
+        let verdict = policy::judge_window(path.as_deref(), &title, full, self.paused, &self.approved);
+        if let Some(p) = &path {
+            if !["explorer.exe", "declic.exe"].contains(&policy::exe_name(p).as_str()) && !policy::exe_name(p).ends_with("host.exe") {
+                self.seen = Some((p.clone(), title));
+            }
+        }
+        #[cfg(feature = "essai")]
+        eprintln!("fenetre {} -> {verdict:?}", path.as_deref().map(policy::exe_name).unwrap_or_default());
+        let (Ok(mode), Some(path)) = (verdict, path) else { return self.disarm() };
+        let exe = policy::exe_name(&path);
+        if let Some(a) = &mut self.armed {
+            if a.window == front.0 as isize && a.exe == exe {
+                a.mode = mode;
+                return;
+            }
+        }
+        self.disarm();
+        if !listen(self.window, true) {
+            return;
+        }
+        let focus_hook = unsafe {
+            SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_event), pid, 0, WINEVENT_OUTOFCONTEXT)
+        };
+        let web = is_web(front);
+        self.armed = Some(Armed { window: front.0 as isize, exe, mode, web, focus_hook });
+        self.tray(NIM_MODIFY);
+    }
+
+    fn disarm(&mut self) {
+        self.forget();
+        self.down = [false; 256];
+        if let Some(a) = self.armed.take() {
+            listen(self.window, false);
+            unsafe {
+                let _ = UnhookWinEvent(a.focus_hook);
+            }
+            self.tray(NIM_MODIFY);
+        }
+    }
+
+    /// Oublie les touches non confirmées.
+    fn forget(&mut self) {
+        self.gate.reset();
+        self.totals.break_chain();
+        unsafe {
+            let _ = KillTimer(self.window, TIMER_CHECK);
+        }
+    }
+
+    fn check(&mut self) {
+        let Some(a) = &self.armed else { return };
+        let r = field::Request { window: a.window, generation: self.gate.generation(), asked: self.now(), web: a.web };
+        let _ = self.checks.send(r);
+    }
+
+    fn raw_key(&mut self, k: &RAWKEYBOARD, injected: bool) {
+        let vk = k.VKey;
+        if vk >= 255 || (injected && !ESSAI) {
+            return;
+        }
+        let up = k.Flags as u32 & RI_KEY_BREAK != 0;
+        let repeated = std::mem::replace(&mut self.down[vk as usize], !up);
+        if up || repeated {
+            return;
+        }
+        // La fenêtre a pu changer avant que Windows nous prévienne.
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        if self.armed.as_ref().is_none_or(|a| a.window != front) {
+            return self.look();
+        }
+        let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
+        let altgr = held(VK_RMENU) && held(VK_CONTROL);
+        if held(VK_LWIN) || held(VK_RWIN) || (!altgr && (held(VK_CONTROL) || held(VK_MENU))) {
+            return;
+        }
+        if vk == VK_TAB_CODE {
+            return self.forget();
+        }
+        let Some(kind) = classify(vk) else { return };
+        let was_empty = !self.gate.has_pending();
+        let key = Key { t: self.now(), minute: utc_minute(), vk: vk as u8, kind };
+        if self.gate.key(key) {
+            self.check();
+        }
+        if was_empty {
+            unsafe { SetTimer(self.window, TIMER_CHECK, CHECK_MS, None) };
+        }
+    }
+
+    fn answered(&mut self, a: field::Answer) {
+        match self.gate.checked(a.generation, a.asked, a.verdict, a.id) {
+            Outcome::Nothing => {}
+            Outcome::Dropped => self.totals.break_chain(),
+            Outcome::Commit(mut batch) => {
+                if let Some(app) = &self.armed {
+                    self.totals.add(&app.exe, app.mode, &batch);
+                    self.schedule_save();
+                }
+                batch.iter_mut().for_each(|k| k.vk = 0);
+                std::hint::black_box(&batch);
+            }
+        }
+        if !self.gate.has_pending() {
+            unsafe {
+                let _ = KillTimer(self.window, TIMER_CHECK);
+            }
+        }
+    }
+
+    fn schedule_save(&mut self) {
+        if !self.save_timer {
+            self.save_timer = true;
+            let wait = if self.save_error.is_none() && screen::visible().is_some() { LIVE_MS } else if ESSAI { 1000 } else { SAVE_MS };
+            unsafe { SetTimer(self.window, TIMER_SAVE, wait, None) };
+        }
+    }
+
+    fn save(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.window, TIMER_SAVE);
+        }
+        self.save_timer = false;
+        if self.totals.is_empty() {
+            return;
+        }
+        let t = self.totals.take();
+        self.save_error = store::save(&self.journal(), &t).err();
+        if self.save_error.is_some() {
+            self.totals.restore(t);
+            self.schedule_save();
+        } else if let Some(h) = screen::visible() {
+            unsafe {
+                let _ = PostMessageW(h, screen::MSG_REFRESH, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn tray(&self, action: NOTIFY_ICON_MESSAGE) {
+        let on = self.armed.is_some();
+        let mut d = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.window,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: MSG_TRAY,
+            hIcon: self.icons[on as usize],
+            ..Default::default()
+        };
+        let tip = if self.paused { "Déclic : en pause" } else if on { "Déclic : mesure en cours" } else { "Déclic : clavier non écouté" };
+        for (d, s) in d.szTip.iter_mut().zip(tip.encode_utf16()) {
+            *d = s;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(action, &d);
+        }
+    }
+
+    fn today(&mut self) -> String {
+        self.save();
+        if let Some(e) = &self.save_error {
+            return format!("Écriture du journal impossible : {e}");
+        }
+        let t = unsafe { GetLocalTime() };
+        let midnight = utc_minute() - (t.wHour as i64 * 60 + t.wMinute as i64);
+        match store::since(&self.journal(), midnight) {
+            Ok((keys, words, ms)) => format!("Aujourd'hui : {words} mots, {} mots/min", wpm(keys, ms)),
+            Err(e) => format!("Journal illisible : {e}"),
+        }
+    }
+
+    /// L'écran est un processus à part : sa mémoire disparaît avec lui.
+    fn open_screen(&mut self) {
+        self.save();
+        // Sans ce passage de relais, Windows ouvrirait l'écran derrière les autres fenêtres.
+        unsafe {
+            let _ = SetForegroundWindow(self.window);
+        }
+        match std::env::current_exe().and_then(|e| std::process::Command::new(e).arg(SCREEN_ARG).spawn()) {
+            Ok(child) => unsafe {
+                let _ = AllowSetForegroundWindow(child.id());
+            },
+            Err(e) => alert(&format!("Impossible d'ouvrir l'écran : {e}")),
+        }
+    }
+
+    fn command(&mut self, cmd: usize) {
+        match cmd {
+            CMD_APPROVE | CMD_DETAIL => {
+                let Some((path, _)) = &self.seen else { return };
+                let exe = policy::exe_name(path);
+                let map = &mut self.approved.0;
+                match (cmd, map.get(&exe).copied()) {
+                    (CMD_APPROVE, Some(_)) => { map.remove(&exe); }
+                    (CMD_APPROVE, None) => { map.insert(exe.clone(), policy::default_mode(&exe)); }
+                    (_, Some(Mode::Full)) => { map.insert(exe, Mode::Counts); }
+                    (_, Some(Mode::Counts)) => { map.insert(exe, Mode::Full); }
+                    _ => {}
+                }
+                if let Err(e) = fs::write(self.list_path(), self.approved.to_text()) {
+                    alert(&format!("Impossible d'enregistrer la liste des applications : {e}"));
+                }
+            }
+            CMD_SCREEN => self.open_screen(),
+            CMD_PAUSE => {
+                self.paused = !self.paused;
+                self.tray(NIM_MODIFY);
+            }
+            CMD_FOLDER => unsafe {
+                ShellExecuteW(self.window, w!("open"), &HSTRING::from(self.folder.as_os_str()), None, None, SW_SHOWNORMAL);
+            },
+            _ => {}
+        }
+        self.look();
+    }
+}
+
+fn menu(window: HWND) {
+    // L'emprunt de APP se termine avant l'affichage : le menu relance la boucle de messages.
+    let Some((today, seen, paused)) = with_app(|a| {
+        a.reload();
+        let seen = a.seen.as_ref().map(|(path, title)| {
+            (policy::exe_name(path), policy::judge_window(Some(path), title, false, false, &a.approved))
+        });
+        (a.today(), seen, a.paused)
+    }) else { return };
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        let add = |flags: MENU_ITEM_FLAGS, id: usize, text: &str| {
+            let _ = AppendMenuW(m, flags, id, &HSTRING::from(text));
+        };
+        let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        add(MF_GRAYED, 0, &today);
+        add(MF_STRING, CMD_SCREEN, "Voir ma journée");
+        add(MF_SEPARATOR, 0, "");
+        if let Some((exe, verdict)) = &seen {
+            match verdict {
+                Err(d) if d.is_permanent() => add(MF_GRAYED, 0, &format!("{exe} : {}", d.label())),
+                v => {
+                    add(check(v.is_ok()), CMD_APPROVE, &format!("Mesurer dans {exe}"));
+                    if v.is_ok() && !policy::forced_counts(exe) {
+                        add(check(*v == Ok(Mode::Full)), CMD_DETAIL, "Avec le détail par touche");
+                    }
+                }
+            }
+            add(MF_SEPARATOR, 0, "");
+        }
+        add(check(paused), CMD_PAUSE, "Mettre en pause");
+        add(MF_STRING, CMD_FOLDER, "Ouvrir le dossier des données");
+        add(MF_STRING, CMD_QUIT, "Quitter");
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let _ = SetForegroundWindow(window);
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, window, None);
+        let _ = DestroyMenu(m);
+        if cmd.0 as usize == CMD_QUIT {
+            // Hors emprunt : la fermeture envoie WM_DESTROY aussitôt.
+            let _ = DestroyWindow(window);
+        } else {
+            with_app(|a| a.command(cmd.0 as usize));
+        }
+    }
+}
+
+fn utc_minute() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 60)
+}
+
+/// Active ou coupe la lecture du clavier (Raw Input : rien n'est intercepté ni ralenti).
+fn listen(window: HWND, on: bool) -> bool {
+    let d = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 6,
+        dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if on { window } else { HWND::default() },
+    };
+    unsafe { RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32) }.is_ok()
+}
+
+fn is_web(h: HWND) -> bool {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut b) }.max(0) as usize;
+    let class = String::from_utf16_lossy(&b[..n]);
+    class.starts_with("Chrome_WidgetWin") || class.starts_with("Mozilla")
+}
+
+fn process_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut b = [0u16; 1024];
+        let mut n = b.len() as u32;
+        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some(String::from_utf16_lossy(&b[..n as usize]))
+    }
+}
+
+fn read_raw(l: LPARAM) -> Option<(RAWKEYBOARD, bool)> {
+    let mut r = RAWINPUT::default();
+    let mut n = size_of::<RAWINPUT>() as u32;
+    let got = unsafe {
+        GetRawInputData(HRAWINPUT(l.0 as *mut c_void), RID_INPUT, Some(&mut r as *mut _ as *mut c_void), &mut n, size_of::<RAWINPUTHEADER>() as u32)
+    };
+    if got == u32::MAX || r.header.dwType != RIM_TYPEKEYBOARD.0 {
+        return None;
+    }
+    // Sans clavier d'origine : touche simulée par un logiciel (Espanso, Bitwarden...).
+    Some((unsafe { r.data.keyboard }, r.header.hDevice.is_invalid()))
+}
+
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    with_app(|a| {
+        if event == EVENT_SYSTEM_FOREGROUND {
+            a.look();
+        } else if a.gate.focus_moved() {
+            a.check();
+        }
+    });
+}
+
+unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_INPUT => {
+            if let Some((k, injected)) = read_raw(l) {
+                with_app(|a| a.raw_key(&k, injected));
+            }
+        }
+        MSG_FIELD => {
+            let answer = *unsafe { Box::from_raw(l.0 as *mut field::Answer) };
+            with_app(|a| a.answered(answer));
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            with_app(|a| match w.0 {
+                TIMER_CHECK => a.check(),
+                TIMER_SAVE => a.save(),
+                _ if unsafe { GetForegroundWindow() }.0 as isize != a.front => a.look(),
+                _ => {}
+            });
+            return LRESULT(0);
+        }
+        MSG_FLUSH => {
+            with_app(App::save);
+            return LRESULT(0);
+        }
+        MSG_TRAY => {
+            match l.0 as u32 {
+                WM_LBUTTONUP => {
+                    with_app(App::open_screen);
+                }
+                WM_RBUTTONUP => menu(h),
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_ENDSESSION if w.0 != 0 => {
+            with_app(|a| a.save());
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            with_app(|a| {
+                a.disarm();
+                a.save();
+                a.tray(NIM_DELETE);
+            });
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        _ => {
+            // L'explorateur a redémarré : remettre l'icône.
+            with_app(|a| if m == a.taskbar_created { a.tray(NIM_ADD) });
+        }
+    }
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+/// Dessine le « D » : bleu quand le clavier est écouté, gris sinon.
+fn icon(on: bool) -> HICON {
+    const N: usize = 32;
+    let color = if on { [0xF7, 0xA2, 0x7A] } else { [0x90, 0x8A, 0x86] };
+    let points = [(8.5, 7.0), (15.0, 7.0), (20.5, 9.5), (24.0, 16.0), (20.5, 22.5), (15.0, 25.0), (8.5, 25.0), (8.5, 7.0f32)];
+    let mut px = vec![0u8; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = points.windows(2).map(|p| {
+                let ((ax, ay), (bx, by)) = (p[0], p[1]);
+                let (dx, dy) = (bx - ax, by - ay);
+                let t = (((fx - ax) * dx + (fy - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (fx - ax - t * dx).hypot(fy - ay - t * dy)
+            }).fold(f32::MAX, f32::min);
+            let a = (2.6 - d).clamp(0.0, 1.0);
+            let i = (y * N + x) * 4;
+            px[i..i + 3].copy_from_slice(&color);
+            px[i + 3] = (a * 255.0) as u8;
+        }
+    }
+    let mask = [0u8; N * N / 8];
+    unsafe { CreateIcon(None, N as i32, N as i32, 1, 32, mask.as_ptr(), px.as_ptr()) }.unwrap_or_default()
+}
+
+fn alert(text: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Déclic"), MB_OK | MB_ICONWARNING) };
+}
+
+fn data_folder() -> PathBuf {
+    #[cfg(feature = "essai")]
+    return std::env::var_os("DECLIC_ESSAI").expect("DECLIC_ESSAI : dossier de test requis").into();
+    #[cfg(not(feature = "essai"))]
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Declic")
+}
+
+fn main() -> windows::core::Result<()> {
+    if std::env::args().any(|a| a == SCREEN_ARG) {
+        return screen::run(&data_folder()).inspect_err(|e| alert(&format!("L'écran ne peut pas s'afficher : {e}")));
+    }
+    unsafe {
+        let _single = CreateMutexW(None, false, NAME)?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        let folder = data_folder();
+        if let Err(e) = fs::create_dir_all(&folder) {
+            alert(&format!("Dossier de données inaccessible : {e}"));
+            return Ok(());
+        }
+        let instance = GetModuleHandleW(None)?;
+        let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance.into(), lpszClassName: NAME, ..Default::default() };
+        RegisterClassW(&class);
+        let window = CreateWindowExW(WINDOW_EX_STYLE(0), NAME, NAME, WS_OVERLAPPED, 0, 0, 0, 0, None, None, instance, None)?;
+
+        let (checks, requests) = channel();
+        let target = window.0 as isize;
+        std::thread::Builder::new().stack_size(256 * 1024)
+            .spawn(move || field::run(requests, target, MSG_FIELD))
+            .expect("fil de contrôle");
+
+        let mut app = App {
+            window, folder, approved: Approved::default(), paused: false, armed: None, front: 0, seen: None,
+            gate: Gate::default(), totals: Totals::default(), down: [false; 256], checks,
+            clock: Instant::now(), save_timer: false, save_error: None, icons: [icon(false), icon(true)],
+            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+        };
+        app.reload();
+        app.tray(NIM_ADD);
+        app.look();
+        APP.with(|a| *a.borrow_mut() = Some(app));
+
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT);
+        // Tolérance d'une seconde : Windows regroupe ce réveil avec d'autres.
+        SetCoalescableTimer(window, TIMER_WATCH, WATCH_MS, None, 1000);
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            DispatchMessageW(&m);
+        }
+    }
+    Ok(())
+}

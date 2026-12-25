@@ -1,0 +1,28 @@
+[package]
+name = "declic"
+version = "2.0.0"
+edition = "2024"
+description = "Journal de frappe local, léger et respectueux de la vie privée"
+
+[features]
+# Réservé aux tests : accepte les touches simulées et un dossier de données à part.
+# Ne jamais activer dans la version utilisée au quotidien.
+essai = []
+
+[dependencies]
+# 0.58 : fournit ses propres fichiers de liaison, donc aucun outil C++ à installer.
+windows = { version = "0.58", features = [
+  "Win32_Foundation", "Foundation_Numerics", "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_Security",
+  "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_SystemInformation",
+  "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
