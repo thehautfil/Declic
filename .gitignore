@@ -8,3 +8,6 @@ __pycache__/
 applications.txt
 *.log
 *.lnk
+
+# Notes de travail, gardées sur le PC.
+/ROADMAP.md
