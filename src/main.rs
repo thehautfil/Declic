@@ -6,7 +6,7 @@ mod field;
 mod screen;
 
 use std::{
-    cell::RefCell, ffi::c_void, fs, mem::size_of, path::PathBuf,
+    cell::RefCell, ffi::c_void, fs, mem::size_of, path::{Path, PathBuf},
     sync::mpsc::{Sender, channel}, time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{
@@ -323,9 +323,7 @@ impl App {
                 self.paused = !self.paused;
                 self.tray(NIM_MODIFY);
             }
-            CMD_FOLDER => unsafe {
-                ShellExecuteW(self.window, w!("open"), &HSTRING::from(self.folder.as_os_str()), None, None, SW_SHOWNORMAL);
-            },
+            CMD_FOLDER => open_folder(self.window, &self.folder),
             _ => {}
         }
         self.look();
@@ -522,6 +520,11 @@ fn icon(on: bool) -> HICON {
 
 fn alert(text: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Déclic"), MB_OK | MB_ICONWARNING) };
+}
+
+/// Ouvre le dossier des données dans l'Explorateur.
+fn open_folder(window: HWND, folder: &Path) {
+    unsafe { ShellExecuteW(window, w!("open"), &HSTRING::from(folder.as_os_str()), None, None, SW_SHOWNORMAL) };
 }
 
 fn data_folder() -> PathBuf {

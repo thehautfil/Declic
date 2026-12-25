@@ -26,7 +26,7 @@ Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et
 
 ## L'écran « Aujourd'hui »
 
-Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout ton clavier : plus une touche est rouge, plus elle est lente **par rapport à ta touche médiane**. Survole une touche pour ses chiffres. `Échap` ferme la fenêtre.
+Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout ton clavier : plus une touche est rouge, plus elle est lente **par rapport à ta touche médiane**. Survole une touche pour ses chiffres. L'icône dossier, en haut à droite, ouvre l'emplacement des données. `Échap` ferme la fenêtre.
 
 - La comparaison avec « d'habitude » apparaît après 3 jours d'écriture, sur les 14 derniers jours.
 - Une touche se colore à partir de 20 frappes. Les hésitations de plus de 0,7 s ne comptent pas dans le détail par touche.

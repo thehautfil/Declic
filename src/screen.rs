@@ -26,6 +26,9 @@ pub const MSG_REFRESH: u32 = WM_APP + 1;
 const W: f32 = 1280.0;
 const H: f32 = 780.0;
 
+/// Zone cliquable de l'icône dossier, plus large que le dessin.
+const FOLDER: D2D_RECT_F = D2D_RECT_F { left: 1195.0, top: 26.0, right: 1239.0, bottom: 66.0 };
+
 const GROUND: u32 = 0xC6D3CE;
 const INK: u32 = 0x17302C;
 const SOFT: u32 = 0x405A55;
@@ -73,6 +76,7 @@ struct Screen {
     /// Touches dessinées : position dans la maquette et code.
     spots: Vec<(D2D_RECT_F, u8)>,
     hover: Option<u8>,
+    on_folder: bool,
 }
 
 thread_local! { static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) }; }
@@ -88,6 +92,18 @@ pub fn visible() -> Option<HWND> {
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+fn inside(r: &D2D_RECT_F, (x, y): (f32, f32)) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// Position de la souris dans la maquette.
+fn point(h: HWND, l: LPARAM) -> Option<(f32, f32)> {
+    let mut r = RECT::default();
+    unsafe { GetClientRect(h, &mut r) }.ok()?;
+    let (s, dx, dy) = fit(r.right as f32, r.bottom as f32);
+    Some((((l.0 & 0xFFFF) as i16 as f32 - dx) / s, ((l.0 >> 16 & 0xFFFF) as i16 as f32 - dy) / s))
 }
 
 fn color(c: u32) -> D2D1_COLOR_F {
@@ -200,6 +216,13 @@ impl Pen<'_> {
         self.boxed(rect(x, y, w, 1.0), 0.0, RULE);
     }
 
+    /// Petite icône dossier, 24 × 19 : onglet, dos, puis rabat séparé par un filet du fond.
+    fn folder(&self, x: f32, y: f32, c: u32) {
+        self.boxed(rect(x, y, 11.0, 8.0), 2.5, c);
+        self.boxed(rect(x, y + 3.0, 24.0, 16.0), 2.5, c);
+        self.boxed(rect(x, y + 6.5, 24.0, 1.5), 0.0, GROUND);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, align: Align, c: u32) -> Result<f32> {
         let f = self.ui.format(size, bold, align)?;
@@ -277,8 +300,11 @@ impl Screen {
         p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
         let empty = v.total.keys == 0;
         p.text(&v.headline, 51.0, 62.0, if empty { 1100.0 } else { 800.0 }, 42.0, true, Left, INK)?;
-        if let Some(e) = &self.error {
-            p.text(&format!("Journal illisible pour le moment : {e}"), 620.0, 36.0, 609.0, 15.0, false, Right, 0x9E3208)?;
+        p.folder(1205.0, 37.0, if self.on_folder { INK } else { SOFT });
+        if self.on_folder {
+            p.text("Ouvrir le dossier des données", 785.0, 37.0, 405.0, 15.0, false, Right, INK)?;
+        } else if let Some(e) = &self.error {
+            p.text(&format!("Journal illisible pour le moment : {e}"), 581.0, 37.0, 609.0, 15.0, false, Right, 0x9E3208)?;
         }
         if empty {
             let help = if self.any_app {
@@ -404,13 +430,8 @@ impl Screen {
         Ok(())
     }
 
-    fn at(&self, h: HWND, l: LPARAM) -> Option<u8> {
-        let mut r = RECT::default();
-        unsafe { GetClientRect(h, &mut r) }.ok()?;
-        let (s, dx, dy) = fit(r.right as f32, r.bottom as f32);
-        let x = ((l.0 & 0xFFFF) as i16 as f32 - dx) / s;
-        let y = ((l.0 >> 16 & 0xFFFF) as i16 as f32 - dy) / s;
-        self.spots.iter().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|s| s.1)
+    fn at(&self, at: (f32, f32)) -> Option<u8> {
+        self.spots.iter().find(|(r, _)| inside(r, at)).map(|s| s.1)
     }
 }
 
@@ -456,8 +477,11 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         WM_MOUSEMOVE | WM_MOUSELEAVE => {
             let changed = with(|s| {
-                let now = if m == WM_MOUSEMOVE { s.at(h, l) } else { None };
-                std::mem::replace(&mut s.hover, now) != now
+                let at = if m == WM_MOUSEMOVE { point(h, l) } else { None };
+                let now = (at.and_then(|at| s.at(at)), at.is_some_and(|at| inside(&FOLDER, at)));
+                let before = (s.hover, s.on_folder);
+                (s.hover, s.on_folder) = now;
+                before != now
             });
             if m == WM_MOUSEMOVE {
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -467,6 +491,12 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             }
             if changed == Some(true) {
                 redraw();
+            }
+        }
+        WM_LBUTTONDOWN if point(h, l).is_some_and(|at| inside(&FOLDER, at)) => {
+            // Hors emprunt : l'ouverture peut relancer la boucle de messages.
+            if let Some(folder) = with(|s| s.folder.clone()) {
+                crate::open_folder(h, &folder);
             }
         }
         // La minuterie sert au changement de jour ; pendant la frappe, la mesure prévient.
@@ -515,7 +545,7 @@ pub fn run(folder: &Path) -> Result<()> {
         }
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
-            error: None, date: String::new(), labels, spots: vec![], hover: None,
+            error: None, date: String::new(), labels, spots: vec![], hover: None, on_folder: false,
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));
