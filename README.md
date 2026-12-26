@@ -1,10 +1,10 @@
 # Déclic
 
-Journal de frappe automatique pour Windows : combien tu écris, à quelle vitesse, et quelles touches te ralentissent. Jour par jour, tu vois si tu progresses.
+Journal de frappe automatique pour Windows : combien tu écris, à quelle vitesse, et quelles touches te ralentissent. Jour par jour, tu vois si tu progresses. Des exercices de trois minutes travaillent ce qui te freine.
 
 ![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
 
-Un seul programme d'environ 670 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
+Un seul programme d'environ 790 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
 
 ## Installation
 
@@ -46,6 +46,23 @@ Clic droit sur le « D » → **Afficher ma vitesse en direct** : une petite tou
 - Elle ne reçoit que les frappes déjà contrôlées : un mot de passe ne la fait pas bouger.
 - Elle ne prend jamais le focus, et coûte environ 0,3 Mo de mémoire.
 
+## S'entraîner
+
+![L'exercice « Mots difficiles » : une grande touche par lettre](assets/exercice.png)
+
+Le bouton **S'entraîner** propose trois exercices de 3 minutes. Le temps s'arrête quand tu t'arrêtes, et `Échap` termine l'exercice.
+
+- **Mots difficiles** : un mot à la fois, choisi pour tes touches lentes ou souvent ratées. Un mot raté revient un peu plus loin.
+- **Enchaînements** : des suites de mots qui répètent tes enchaînements lents, y compris d'un mot au suivant. Le clavier montre la prochaine touche.
+- **Citations** : de grands auteurs du domaine public, à recopier librement.
+
+**L'objectif**, sur l'écran « Aujourd'hui », porte sur une seule touche ou un seul enchaînement à la fois : « Le ù sous 230 ms ». Un **bilan** de 3 minutes, qui passe toutes les lettres en revue, choisit le premier. Une fois l'objectif atteint, Déclic propose le suivant.
+
+- L'objectif vient de ta frappe de tous les jours si elle a assez de détail, sinon de tes exercices. Les deux mesures ne sont jamais mélangées : on ne tape pas un texte imposé comme on écrit.
+- Quand l'objectif vient d'un exercice, Déclic montre aussi si le progrès se retrouve dans ta frappe de tous les jours.
+- Les exercices sont gardés à part. Ils ne changent ni ta vitesse du jour, ni ton historique. Un exercice de moins de 30 secondes n'est pas gardé.
+- Le passage d'un mot au suivant n'est mesuré que pendant les exercices.
+
 ## L'historique
 
 ![L'historique sur 30 jours, avec des données d'exemple](assets/historique.png)
@@ -61,7 +78,7 @@ Le bouton **Historique** montre ta vitesse jour par jour sur 30 jours, ou semain
 
 Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : clic droit sur le « D » → **Ouvrir le dossier des données**. Chaque PC a son propre journal.
 
-- `journal.db` : tes totaux (SQLite). Si son format change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`).
+- `journal.db` : tes totaux (SQLite). Si son format change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`, puis `journal.ancien-2.db`).
 - `applications.txt` : les applications autorisées, modifiable à la main.
 - `widget.txt` : la place de la vitesse en direct.
 
@@ -72,7 +89,7 @@ Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : clic droi
 - **Champs de mot de passe** : contrôlés avant et après la frappe. Dans le doute, rien n'est compté. Un mot de passe affiché en clair reste refusé.
 - **Touches simulées** (saisie automatique de Bitwarden, Espanso) : ignorées.
 - **Navigateurs et terminaux** : vitesse et volume seulement, jamais le détail par touche.
-- **Sur le disque** : des totaux par minute, par touche et par paire de touches, jamais le texte. Le détail par touche et par paire est daté du jour, sans l'heure. Une paire tapée moins de 10 fois dans la journée (ou depuis le lancement, s'il est plus récent) n'est pas écrite.
+- **Sur le disque** : des totaux par minute, par touche et par paire de touches, jamais le texte. Les exercices gardent leurs propres totaux, et Déclic ne mesure jamais sa propre fenêtre. Le détail par touche et par paire est daté du jour, sans l'heure. Une paire tapée moins de 10 fois dans la journée (ou depuis le lancement, s'il est plus récent) n'est pas écrite.
 
 ## Limites connues
 
@@ -102,6 +119,8 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\direct.py` vérifie que l'écran et le widget suivent la frappe en direct et mesure ce que cela coûte.
 
+`tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
+
 `tests\reel\widget.py` vérifie la fenêtre du widget (déplacement, focus, position), sans simuler de touches.
 
 La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
@@ -114,6 +133,8 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/stats.rs`, `src/store.rs` | Totaux et journal |
 | `src/day.rs`, `src/history.rs` | Contenu d'une journée et de l'historique |
 | `src/screen.rs` | Dessin de l'écran et navigation |
+| `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
+| `assets/mots.txt`, `assets/citations.txt` | Textes des exercices |
 | `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |
 | `src/main.rs` | Écoute du clavier, icône et menu |
 

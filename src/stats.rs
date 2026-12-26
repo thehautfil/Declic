@@ -6,7 +6,7 @@ use std::collections::HashMap;
 /// Une pause plus longue ne compte pas comme du temps d'écriture.
 pub const MAX_GAP_MS: u64 = 2000;
 /// Au-delà, c'est une hésitation, pas la vitesse du doigt : exclu du détail par touche.
-const MAX_REACH_MS: u64 = 700;
+pub const MAX_REACH_MS: u64 = 700;
 /// Un enchaînement plus rare dans la journée n'est jamais écrit sur le disque :
 /// il pourrait aider à reconstituer un texte tapé une seule fois.
 pub const MIN_PAIR_COUNT: u32 = 10;

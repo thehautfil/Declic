@@ -120,4 +120,5 @@ for name, folder in cases.items():
     win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0)
     if p.wait(5): raise SystemExit(f"{name} : code de sortie {p.returncode}")
     copies = len(list(folder.glob("journal.ancien*.db")))
-    if copies != (name == "ancienne"): raise SystemExit(f"{name} : {copies} copie(s) de l'ancien journal")
+    # Ces journaux sont d'un ancien format : une copie, et une seule.
+    if copies != 1: raise SystemExit(f"{name} : {copies} copie(s) de l'ancien journal")

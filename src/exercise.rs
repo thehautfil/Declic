@@ -1,0 +1,798 @@
+//! Les exercices : choix du texte, suivi de la frappe, et l'objectif tiré des mesures.
+//! Aucun appel à Windows ici, pour que tout soit testable.
+//!
+//! Le texte est connu d'avance : seuls des totaux par touche et par enchaînement en sortent.
+
+use crate::{day::{MIN_KEY_COUNT, key_name}, stats::{MAX_GAP_MS, MAX_REACH_MS, wpm}};
+use std::collections::HashMap;
+
+pub const WORDS: &str = include_str!("../assets/mots.txt");
+/// Une citation par ligne : « Auteur, Œuvre|texte ».
+pub const QUOTES: &str = include_str!("../assets/citations.txt");
+
+pub const LENGTH_MS: u64 = 3 * 60_000;
+/// Un exercice arrêté plus tôt n'est pas gardé.
+pub const MIN_KEPT_MS: u64 = 30_000;
+/// Le texte est imposé et chaque erreur est vue : moins de frappes suffisent que dans la frappe normale.
+pub const MIN_DRILL_COUNT: u64 = 8;
+/// Pour déclarer un objectif atteint, à l'exercice.
+const MIN_PROOF: u64 = 15;
+/// Il faut ce nombre de touches mesurées pour que la médiane ait un sens.
+const MIN_KEYS: usize = 8;
+/// Assez de texte pour trois minutes à 200 mots/min.
+const TEXT_LEN: usize = 3000;
+/// Un mot ne revient pas avant tant d'autres.
+const SPACING: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drill {
+    /// Toutes les lettres, pour repérer les difficultés.
+    Review = 0,
+    Words = 1,
+    Links = 2,
+    Quotes = 3,
+}
+
+impl Drill {
+    pub fn name(self) -> &'static str {
+        match self {
+            Drill::Review => "Bilan de départ",
+            Drill::Words => "Mots difficiles",
+            Drill::Links => "Enchaînements",
+            Drill::Quotes => "Citations",
+        }
+    }
+}
+
+/// Touche (`second` vaut 0) ou enchaînement ; `space` : en passant d'un mot au suivant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct Spot {
+    pub first: u8,
+    pub second: u8,
+    pub space: bool,
+}
+
+impl Spot {
+    pub fn key(vk: u8) -> Spot {
+        Spot { first: vk, second: 0, space: false }
+    }
+
+    pub fn name(&self, label: impl Fn(u8) -> String) -> String {
+        match (self.second, self.space) {
+            (0, _) => key_name(&label(self.first)),
+            (b, false) => format!("{} puis {}", label(self.first).to_lowercase(), label(b).to_lowercase()),
+            (b, true) => format!("{}, espace, {}", label(self.first).to_lowercase(), label(b).to_lowercase()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Tally {
+    pub count: u64,
+    pub ms: u64,
+    pub errors: u64,
+}
+
+impl Tally {
+    pub fn mean(&self) -> u64 {
+        (self.ms + self.count / 2).checked_div(self.count).unwrap_or(0)
+    }
+}
+
+pub type Tallies = HashMap<Spot, Tally>;
+
+/// Touches qui produisent un caractère : une éventuelle touche morte (`^`, `¨`), puis la touche.
+pub type Layout = HashMap<char, (Option<u8>, u8)>;
+
+/// Ce qu'un exercice laisse dans le journal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub drill: Drill,
+    pub ms: u64,
+    /// Caractères justes à la fin : ils font la vitesse.
+    pub chars: u64,
+    /// Tous les caractères passés, justes ou non.
+    pub typed: u64,
+    pub missed: u64,
+    pub spots: Tallies,
+}
+
+impl Record {
+    pub fn speed(&self) -> u64 {
+        wpm(self.chars, self.ms)
+    }
+
+    /// Part des caractères justes du premier coup.
+    pub fn accuracy(&self) -> u64 {
+        accuracy(self.typed, self.missed)
+    }
+}
+
+pub fn accuracy(typed: u64, missed: u64) -> u64 {
+    (typed.saturating_sub(missed) * 100).checked_div(typed).unwrap_or(100)
+}
+
+// ---- Difficultés et objectif
+
+fn median(t: &Tallies, min: u64, pair: bool) -> Option<f64> {
+    let mut m: Vec<f64> = t.iter().filter(|(s, v)| v.count >= min && (s.second != 0) == pair && !s.space).map(|(_, v)| v.ms as f64 / v.count as f64).collect();
+    m.sort_by(f64::total_cmp);
+    (m.len() >= if pair { 3 } else { MIN_KEYS }).then(|| m[m.len() / 2].max(1.0))
+}
+
+/// Lenteur de chaque touche et enchaînement mesuré, comparée aux siens.
+fn ratios(t: &Tallies, min: u64) -> Vec<(Spot, Tally, f64, f64)> {
+    let mut out = vec![];
+    for (pair, space) in [(false, false), (true, false), (true, true)] {
+        // Traverser l'espace prend deux touches : ces passages se comparent entre eux.
+        let of = |s: &Spot| (s.second != 0) == pair && s.space == space;
+        let m = if space {
+            median(&t.iter().filter(|(s, _)| s.space).map(|(s, v)| (Spot { space: false, ..*s }, *v)).collect(), min, true)
+        } else {
+            median(t, min, pair)
+        };
+        let Some(m) = m else { continue };
+        out.extend(t.iter().filter(|(s, v)| of(s) && v.count >= min).map(|(s, v)| (*s, *v, v.ms as f64 / v.count as f64 / m, m)));
+    }
+    out.sort_by_key(|r| r.0);
+    out
+}
+
+/// Assez de touches mesurées pour choisir un exercice ou un objectif.
+pub fn known(t: &Tallies, daily: bool) -> bool {
+    median(t, if daily { MIN_KEY_COUNT } else { MIN_DRILL_COUNT }, false).is_some()
+}
+
+/// Poids de chaque difficulté. Les deux sources ne se mélangent jamais : chacune a sa médiane.
+pub fn needs(daily: &Tallies, drills: &Tallies) -> HashMap<Spot, f64> {
+    let mut out: HashMap<Spot, f64> = HashMap::new();
+    for (t, min) in [(daily, MIN_KEY_COUNT), (drills, MIN_DRILL_COUNT)] {
+        for (s, v, ratio, _) in ratios(t, min) {
+            let w = (ratio - 1.0).max(0.0) + 2.0 * v.errors as f64 / (v.count + v.errors) as f64;
+            let e = out.entry(s).or_default();
+            *e = e.max(w);
+        }
+    }
+    out.retain(|_, w| *w > 0.05);
+    out
+}
+
+/// Les plus gros soucis, pour les nommer à l'écran.
+pub fn worst(needs: &HashMap<Spot, f64>, pair: bool, n: usize) -> Vec<Spot> {
+    let mut v: Vec<_> = needs.iter().filter(|(s, _)| (s.second != 0) == pair).collect();
+    v.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
+    v.into_iter().take(n).map(|(s, _)| *s).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Goal {
+    pub id: i64,
+    pub spot: Spot,
+    /// Mesuré dans la frappe de tous les jours, sinon à l'exercice.
+    pub daily: bool,
+    pub start: u64,
+    pub target: u64,
+}
+
+/// Choisit l'objectif suivant : la touche ou l'enchaînement le plus lent, sauf ceux de `skip`.
+/// La frappe de tous les jours passe avant l'exercice.
+pub fn choose(daily: &Tallies, drills: &Tallies, skip: &[Spot]) -> Option<Goal> {
+    [(daily, MIN_KEY_COUNT, true), (drills, MIN_DRILL_COUNT, false)].into_iter().find_map(|(t, min, is_daily)| {
+        median(t, min, false)?;
+        let (spot, v, _, median) = ratios(t, min).into_iter()
+            .filter(|r| r.2 >= 1.1 && !skip.contains(&r.0))
+            .max_by(|a, b| a.2.total_cmp(&b.2))?;
+        // Un pas à la portée d'une semaine : 12 % de moins, arrondi, sans viser mieux que la médiane.
+        let mean = v.ms as f64 / v.count as f64;
+        let target = ((mean * 0.88).max(median) / 5.0).round() as u64 * 5;
+        Some(Goal { id: 0, spot, daily: is_daily, start: v.mean(), target: target.min(v.mean().saturating_sub(5)) })
+    })
+}
+
+/// Atteint quand assez de frappes faites depuis l'objectif passent sous la cible.
+pub fn reached(goal: &Goal, since: &Tally) -> bool {
+    since.count >= if goal.daily { MIN_KEY_COUNT } else { MIN_PROOF } && since.ms <= goal.target * since.count
+}
+
+// ---- Texte
+
+/// Hasard simple : inutile d'ajouter une bibliothèque pour mélanger des mots.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+fn typable(s: &str, layout: &Layout) -> bool {
+    s.chars().all(|c| c == ' ' || layout.contains_key(&c))
+}
+
+/// Touches et enchaînements d'un mot.
+fn spots(word: &str, layout: &Layout) -> Vec<Spot> {
+    let vks: Vec<u8> = word.chars().filter_map(|c| layout.get(&c)).flat_map(|(dead, vk)| dead.iter().copied().chain([*vk])).collect();
+    let pairs = vks.windows(2).map(|w| Spot { first: w[0], second: w[1], space: false });
+    vks.iter().map(|vk| Spot::key(*vk)).chain(pairs).collect()
+}
+
+/// Un mot, ses touches, et son intérêt pour l'exercice.
+struct Word {
+    text: &'static str,
+    keys: Vec<u8>,
+    worth: f64,
+}
+
+/// Suite de mots choisie selon les difficultés.
+fn compose(drill: Drill, needs: &HashMap<Spot, f64>, layout: &Layout, dice: &mut Dice) -> Vec<&'static str> {
+    // Dans les enchaînements, la touche seule compte moins ; dans les mots, l'inverse.
+    let (key, pair) = if drill == Drill::Links { (0.3, 1.0) } else { (1.0, 0.5) };
+    let words: Vec<Word> = WORDS.split_whitespace().filter(|w| typable(w, layout)).map(|text| {
+        let spots = spots(text, layout);
+        let keys: Vec<u8> = spots.iter().filter(|s| s.second == 0).map(|s| s.first).collect();
+        let need: f64 = spots.iter().map(|s| needs.get(s).copied().unwrap_or(0.0) * if s.second == 0 { key } else { pair }).sum();
+        let long = if drill == Drill::Words && keys.len() >= 7 { 0.05 } else { 0.0 };
+        Word { text, worth: need / (keys.len() as f64).sqrt() + long, keys }
+    }).collect();
+    let across: Vec<_> = needs.iter().filter(|(s, _)| s.space && drill == Drill::Links).collect();
+    let mut seen = [0.0f64; 256];
+    let mut used = vec![0.0f64; words.len()];
+    let mut recent: Vec<usize> = vec![];
+    let mut len = 0;
+    while len < TEXT_LEN && words.len() > SPACING {
+        let end = recent.last().and_then(|i| words[*i].keys.last());
+        // Passages d'un mot à l'autre qui partent de la dernière lettre.
+        let next: Vec<_> = across.iter().filter(|(s, _)| Some(&s.first) == end).map(|(s, w)| (s.second, **w)).collect();
+        let last = &recent[recent.len().saturating_sub(SPACING)..];
+        let mut best = (0, -1.0);
+        for (i, w) in words.iter().enumerate().filter(|(i, _)| !last.contains(i)) {
+            let score = if drill == Drill::Review {
+                // Les touches les moins vues d'abord, pour toutes les mesurer.
+                w.keys.iter().map(|k| 1.0 / (1.0 + seen[*k as usize]).powi(2)).sum::<f64>() / w.keys.len() as f64 * (0.8 + 0.2 * dice.roll())
+            } else {
+                let jump: f64 = next.iter().filter(|n| n.0 == w.keys[0]).map(|n| n.1 * 1.5).sum();
+                // Un mot déjà vu cède sa place à d'autres qui travaillent la même chose.
+                (w.worth + jump + 0.02) * (0.35 + dice.roll()) / (1.0 + used[i])
+            };
+            if score > best.1 {
+                best = (i, score);
+            }
+        }
+        let w = &words[best.0];
+        w.keys.iter().for_each(|k| seen[*k as usize] += 1.0);
+        used[best.0] += 1.0;
+        recent.push(best.0);
+        len += w.text.chars().count() + 1;
+    }
+    recent.into_iter().map(|i| words[i].text).collect()
+}
+
+/// Citation affichée : auteur et place dans le texte.
+#[derive(Clone, Debug)]
+pub struct Quote {
+    pub author: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+// ---- Déroulé
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mark {
+    Right,
+    Wrong,
+}
+
+pub struct Session {
+    pub drill: Drill,
+    pub text: Vec<char>,
+    /// Un repère par caractère déjà tapé.
+    pub marks: Vec<Mark>,
+    /// Caractères ratés au moins une fois, même corrigés.
+    pub missed: Vec<bool>,
+    pub quotes: Vec<Quote>,
+    layout: Layout,
+    spots: Tallies,
+    /// Dernière touche : heure, et code si elle était juste. `None` après une erreur ou une correction.
+    last: Option<(u64, Option<u8>)>,
+    /// Dernière lettre avant l'espace, et heure : pour le passage d'un mot à l'autre.
+    before_space: Option<(u64, u8)>,
+    active: u64,
+    /// Temps décompté : s'arrête deux secondes après la dernière touche.
+    spent: u64,
+    done: bool,
+}
+
+impl Session {
+    pub fn new(drill: Drill, needs: &HashMap<Spot, f64>, layout: Layout, seed: u64) -> Session {
+        let mut dice = Dice(seed | 1);
+        (0..8).for_each(|_| { dice.roll(); });
+        let mut quotes = vec![];
+        let text: Vec<char> = if drill == Drill::Quotes {
+            let mut all: Vec<_> = QUOTES.lines().filter_map(|l| l.split_once('|')).filter(|q| typable(q.1, &layout)).map(|q| (dice.roll(), q)).collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut text = vec![];
+            for (_, (author, quote)) in all {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                let from = text.len();
+                text.extend(quote.chars());
+                quotes.push(Quote { author: author.into(), from, to: text.len() });
+            }
+            text
+        } else {
+            compose(drill, needs, &layout, &mut dice).join(" ").chars().collect()
+        };
+        Session {
+            drill, missed: vec![false; text.len()], text, marks: vec![], quotes, layout, spots: Tallies::new(),
+            last: None, before_space: None, active: 0, spent: 0, done: false,
+        }
+    }
+
+    pub fn at(&self) -> usize {
+        self.marks.len()
+    }
+
+    pub fn done(&self) -> bool {
+        self.done || self.at() >= self.text.len()
+    }
+
+    pub fn started(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// Touches attendues maintenant : une touche morte d'abord, s'il en faut une.
+    pub fn expected(&self) -> Option<(Option<u8>, u8)> {
+        let c = self.text.get(self.at())?;
+        if *c == ' ' { Some((None, 0x20)) } else { self.layout.get(c).copied() }
+    }
+
+    fn clock(&mut self, t: u64) -> Option<u64> {
+        let gap = self.last.map(|l| t.saturating_sub(l.0));
+        self.spent += gap.unwrap_or(0).min(MAX_GAP_MS);
+        self.active += gap.filter(|g| *g <= MAX_GAP_MS).unwrap_or(0);
+        gap
+    }
+
+    /// Compte une touche juste, selon les mêmes règles que la frappe normale.
+    fn count(&mut self, vk: u8, gap: Option<u64>) {
+        let (Some(gap), Some((_, Some(from)))) = (gap.filter(|g| *g <= MAX_REACH_MS), self.last) else { return };
+        let mut add = |s: Spot, ms: u64| {
+            let e = self.spots.entry(s).or_default();
+            e.count += 1;
+            e.ms += ms;
+        };
+        add(Spot::key(vk), gap);
+        if from != 0x20 {
+            add(Spot { first: from, second: vk, space: false }, gap);
+        } else if let Some((space_ms, first)) = self.before_space {
+            add(Spot { first, second: vk, space: true }, space_ms + gap);
+        }
+    }
+
+    /// Touche morte (`^`, `¨`) : elle ne produit rien, mais son temps compte si elle était attendue.
+    pub fn dead(&mut self, t: u64, vk: u8) {
+        if self.done() {
+            return;
+        }
+        let gap = self.clock(t);
+        let right = self.expected().is_some_and(|e| e.0 == Some(vk));
+        if right {
+            self.count(vk, gap);
+        }
+        self.last = Some((t, right.then_some(vk)));
+    }
+
+    /// Caractère tapé.
+    pub fn char(&mut self, t: u64, c: char) {
+        if self.done() {
+            return;
+        }
+        let gap = self.clock(t);
+        let at = self.at();
+        let wanted = self.text[at];
+        let Some((_, vk)) = self.expected() else { return };
+        if c == wanted {
+            if c == ' ' {
+                // L'espace n'entre pas dans le détail par touche, comme dans la frappe normale.
+                self.before_space = match (self.last, gap) {
+                    (Some((_, Some(from))), Some(g)) if g <= MAX_REACH_MS => Some((g, from)),
+                    _ => None,
+                };
+            } else {
+                self.count(vk, gap);
+            }
+            self.marks.push(Mark::Right);
+            self.last = Some((t, Some(vk)));
+        } else {
+            self.miss(at, vk);
+            self.last = Some((t, None));
+            // Mots difficiles : on reste sur la lettre jusqu'à la bonne touche.
+            if self.drill != Drill::Words {
+                self.marks.push(Mark::Wrong);
+            }
+        }
+        if self.spent >= LENGTH_MS && (self.at() >= self.text.len() || self.text[self.at()] == ' ') {
+            self.done = true;
+        }
+    }
+
+    fn miss(&mut self, at: usize, vk: u8) {
+        if std::mem::replace(&mut self.missed[at], true) {
+            return;
+        }
+        if vk != 0x20 {
+            self.spots.entry(Spot::key(vk)).or_default().errors += 1;
+            let before = |i: usize| at.checked_sub(i).and_then(|i| self.text.get(i));
+            let spot = match (before(1), before(2)) {
+                (Some(' '), Some(c)) => self.layout.get(c).map(|f| Spot { first: f.1, second: vk, space: true }),
+                (Some(c), _) => self.layout.get(c).map(|f| Spot { first: f.1, second: vk, space: false }),
+                _ => None,
+            };
+            // Avec une touche morte, la lettre d'avant n'enchaîne pas sur celle-ci.
+            if let (Some(s), Some((None, _))) = (spot, self.layout.get(&self.text[at])) {
+                self.spots.entry(s).or_default().errors += 1;
+            }
+        }
+        if self.drill == Drill::Words {
+            self.bring_back(at);
+        }
+    }
+
+    /// Le mot raté revient quelques mots plus loin.
+    fn bring_back(&mut self, at: usize) {
+        let (from, to) = self.word(at);
+        // Une seule fois par passage du mot.
+        if self.text[at] == ' ' || self.missed[from..to].iter().filter(|m| **m).count() > 1 {
+            return;
+        }
+        let word: Vec<char> = self.text[from..to].to_vec();
+        let mut i = to;
+        for _ in 0..3 {
+            match self.text[(i + 1).min(self.text.len())..].iter().position(|c| *c == ' ') {
+                Some(n) => i += n + 1,
+                None => return,
+            }
+        }
+        self.missed.splice(i..i, vec![false; word.len() + 1]);
+        self.text.splice(i..i, [' '].into_iter().chain(word));
+    }
+
+    pub fn backspace(&mut self, t: u64) {
+        if self.done() {
+            return;
+        }
+        self.clock(t);
+        // Sans effet sur ce qui est juste dans les mots difficiles : il n'y a rien à y corriger.
+        if self.drill != Drill::Words {
+            self.marks.pop();
+        }
+        self.last = Some((t, None));
+    }
+
+    /// Appelé régulièrement : termine si le temps est écoulé et que la frappe s'est arrêtée.
+    pub fn tick(&mut self, now: u64) {
+        if self.left(now) == 0 && self.last.is_some_and(|l| now.saturating_sub(l.0) >= MAX_GAP_MS) {
+            self.done = true;
+        }
+    }
+
+    pub fn left(&self, now: u64) -> u64 {
+        let idle = self.last.map_or(0, |l| now.saturating_sub(l.0)).min(MAX_GAP_MS);
+        LENGTH_MS.saturating_sub(self.spent + idle)
+    }
+
+    /// Le mot autour d'une position : début et fin.
+    pub fn word(&self, at: usize) -> (usize, usize) {
+        let at = at.min(self.text.len());
+        let from = self.text[..at].iter().rposition(|c| *c == ' ').map_or(0, |i| i + 1);
+        let to = self.text[at..].iter().position(|c| *c == ' ').map_or(self.text.len(), |i| at + i);
+        (from, to)
+    }
+
+    pub fn quote(&self) -> Option<&Quote> {
+        self.quotes.iter().find(|q| self.at() <= q.to)
+    }
+
+    /// Coupe un passage en lignes de `max` caractères, espace final compris.
+    pub fn lines(&self, from: usize, to: usize, max: usize) -> Vec<(usize, usize)> {
+        let mut out = vec![];
+        let (mut start, mut at) = (from, from);
+        while at < to {
+            let end = self.text[at..to].iter().position(|c| *c == ' ').map_or(to, |i| at + i + 1);
+            if end - start > max + 1 && at > start {
+                out.push((start, at));
+                start = at;
+            }
+            at = end;
+        }
+        if start < to {
+            out.push((start, to));
+        }
+        out
+    }
+
+    /// Bilan de ce qui est tapé jusqu'ici.
+    pub fn record(&self) -> Record {
+        Record {
+            drill: self.drill,
+            ms: self.active,
+            chars: self.marks.iter().filter(|m| **m == Mark::Right).count() as u64,
+            typed: self.at() as u64,
+            missed: self.missed[..(self.at() + 1).min(self.missed.len())].iter().filter(|m| **m).count() as u64,
+            spots: self.spots.clone(),
+        }
+    }
+
+    pub fn worth_keeping(&self) -> bool {
+        self.active >= MIN_KEPT_MS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Disposition inventée : un code par lettre, `^` et `¨` en touches mortes.
+    pub fn layout() -> Layout {
+        let mut l: Layout = ('a'..='z').chain('A'..='Z').map(|c| (c, (None, c.to_ascii_uppercase() as u8))).collect();
+        for (i, c) in "éèàùç'-,;:!?.".chars().enumerate() {
+            l.insert(c, (None, 180 + i as u8));
+        }
+        for (dead, pairs) in [(200, "âaêeîiôoûuÔO"), (201, "ëeïi")] {
+            let c: Vec<char> = pairs.chars().collect();
+            c.chunks(2).for_each(|p| { l.insert(p[0], (Some(dead), p[1].to_ascii_uppercase() as u8)); });
+        }
+        l
+    }
+    fn none() -> HashMap<Spot, f64> {
+        HashMap::new()
+    }
+    fn pair(a: char, b: char, space: bool) -> Spot {
+        Spot { first: a as u8, second: b as u8, space }
+    }
+    fn session(drill: Drill, text: &str) -> Session {
+        let mut s = Session::new(drill, &none(), layout(), 1);
+        s.text = text.chars().collect();
+        s.missed = vec![false; s.text.len()];
+        s.quotes.clear();
+        s
+    }
+    /// `<` corrige ; une touche morte précède les accents circonflexes.
+    fn write(s: &mut Session, text: &str, mut t: u64, step: u64) -> u64 {
+        for c in text.chars() {
+            if c == '<' { s.backspace(t) } else {
+                if let Some((Some(d), _)) = layout().get(&c) { s.dead(t, *d); t += step; }
+                s.char(t, c);
+            }
+            t += step;
+        }
+        t
+    }
+    fn tally(v: &[(Spot, u64, u64, u64)]) -> Tallies {
+        v.iter().map(|&(s, count, mean, errors)| (s, Tally { count, ms: count * mean, errors })).collect()
+    }
+    fn keys(slow: char, ms: u64, count: u64) -> Tallies {
+        ('A'..='L').map(|c| (Spot::key(c as u8), Tally { count, ms: count * if c == slow { ms } else { 100 }, errors: 0 })).collect()
+    }
+
+    #[test]
+    fn textes_tapables() {
+        let l = layout();
+        let words: Vec<_> = WORDS.split_whitespace().collect();
+        assert!(words.len() > 1000);
+        for w in &words {
+            assert!(typable(w, &l), "{w}");
+        }
+        assert_eq!(words.iter().collect::<std::collections::HashSet<_>>().len(), words.len(), "aucun doublon");
+        assert!(QUOTES.lines().count() >= 25);
+        for q in QUOTES.lines() {
+            let (who, text) = q.split_once('|').expect(q);
+            assert!(!who.is_empty() && typable(text, &l) && !text.contains("  ") && text.trim() == text, "{q}");
+            assert!((40..=230).contains(&text.chars().count()), "{q}");
+        }
+    }
+
+    #[test]
+    fn mesure_comme_la_frappe_normale() {
+        let mut s = session(Drill::Links, "ab ca");
+        write(&mut s, "ab ca", 0, 100);
+        let r = s.record();
+        assert!(s.done());
+        assert_eq!((r.ms, r.chars, r.missed, r.accuracy()), (400, 5, 0, 100));
+        // La première lettre n'a pas de temps ; celle d'après l'espace en a un, comme dans `stats`.
+        assert_eq!(r.spots, tally(&[(Spot::key(b'B'), 1, 100, 0), (Spot::key(b'C'), 1, 100, 0), (Spot::key(b'A'), 1, 100, 0),
+            (pair('A', 'B', false), 1, 100, 0), (pair('B', 'C', true), 1, 200, 0), (pair('C', 'A', false), 1, 100, 0)]));
+    }
+
+    #[test]
+    fn meme_mesure_que_le_journal() {
+        // La même frappe sans faute, vue par la mesure normale et par l'exercice.
+        use crate::{capture::{Key, Kind}, policy::Mode, stats::Totals};
+        let text = "les mots de la phrase";
+        let mut s = session(Drill::Links, text);
+        let mut t = Totals::default();
+        let mut now = 0;
+        for (i, c) in text.chars().enumerate() {
+            now += [120, 90, 800, 2500, 150][i % 5];
+            s.char(now, c);
+            let kind = if c == ' ' { Kind::Space } else { Kind::Char };
+            t.add("a", Mode::Full, &[Key { t: now, minute: 0, day: 1, vk: if c == ' ' { 32 } else { c.to_ascii_uppercase() as u8 }, kind }]);
+        }
+        let r = s.record();
+        assert_eq!(r.ms, t.minutes.values().next().unwrap().active_ms);
+        for ((_, vk), v) in &t.keys {
+            assert_eq!((r.spots[&Spot::key(*vk)].count, r.spots[&Spot::key(*vk)].ms), (v.count as u64, v.total_ms));
+        }
+        for ((_, a, b), v) in &t.pairs {
+            assert_eq!(r.spots[&Spot { first: *a, second: *b, space: false }].ms, v.total_ms);
+        }
+        assert_eq!(r.spots.keys().filter(|s| !s.space).count(), t.keys.len() + t.pairs.len());
+    }
+
+    #[test]
+    fn erreur_corrigee_ou_non() {
+        let mut s = session(Drill::Quotes, "abcd");
+        write(&mut s, "ax<bcd", 0, 100);
+        let r = s.record();
+        assert_eq!((r.chars, r.missed, r.accuracy()), (4, 1, 75));
+        assert_eq!(r.spots[&Spot::key(b'B')], Tally { count: 0, ms: 0, errors: 1 });
+        assert_eq!(r.spots[&pair('A', 'B', false)].errors, 1);
+        assert_eq!(r.spots[&Spot::key(b'C')].count, 1, "la chaîne reprend après la bonne touche");
+        let mut s = session(Drill::Quotes, "abcd");
+        write(&mut s, "axcd", 0, 100);
+        assert_eq!((s.record().chars, s.record().accuracy(), s.done()), (3, 75, true));
+    }
+
+    #[test]
+    fn mot_rate_revient() {
+        let mut s = session(Drill::Words, "ab cd ef gh ij");
+        write(&mut s, "xx", 0, 100);
+        assert_eq!((s.at(), s.record().missed), (0, 1), "on reste sur la lettre");
+        assert_eq!(s.text.iter().collect::<String>(), "ab cd ef gh ab ij");
+        s.backspace(300);
+        write(&mut s, "ay", 400, 100);
+        assert_eq!(s.text.iter().collect::<String>(), "ab cd ef gh ab ij", "une seule fois par passage");
+        assert_eq!(s.missed.len(), s.text.len());
+        write(&mut s, "b cd ef gh ab ij", 600, 100);
+        assert!(s.done());
+        // Trop près de la fin pour revenir : rien ne casse.
+        let mut s = session(Drill::Words, "ab cd");
+        write(&mut s, "xab cd", 0, 100);
+        assert!(s.done());
+    }
+
+    #[test]
+    fn touche_morte() {
+        let mut s = session(Drill::Links, "fête");
+        assert_eq!(s.expected(), Some((None, b'F')));
+        write(&mut s, "fête", 0, 100);
+        let r = s.record();
+        assert_eq!((r.chars, r.ms, r.missed), (4, 400, 0));
+        assert_eq!((r.spots[&Spot::key(200)].count, r.spots[&pair('F', 200 as char, false)].count), (1, 1));
+        let mut s = session(Drill::Links, "fa");
+        s.char(0, 'f');
+        s.dead(100, 200);
+        s.char(200, 'â');
+        assert_eq!(s.record().missed, 1);
+        assert!(!s.record().spots.contains_key(&Spot::key(200)), "touche morte non attendue");
+    }
+
+    #[test]
+    fn le_temps_s_arrete_sans_frappe() {
+        let mut s = session(Drill::Links, &"ab ".repeat(2000));
+        assert_eq!((s.left(99_999), s.started()), (LENGTH_MS, false));
+        s.char(1000, 'a');
+        assert_eq!((s.left(1500), s.left(60_000)), (LENGTH_MS - 500, LENGTH_MS - 2000));
+        s.char(61_000, 'b');
+        assert_eq!((s.record().ms, s.left(61_000)), (0, LENGTH_MS - 2000));
+        assert!(!s.worth_keeping());
+        // Va au bout du mot en cours.
+        let mut t = 61_000;
+        while !s.done() {
+            t += 1000;
+            let c = s.text[s.at()];
+            s.char(t, c);
+        }
+        assert_eq!(s.text[s.at()], ' ');
+        assert!(s.spent >= LENGTH_MS && s.worth_keeping());
+        let mut s = session(Drill::Links, "abcdef");
+        s.char(0, 'a');
+        s.spent = LENGTH_MS;
+        s.tick(1000);
+        assert!(!s.done());
+        s.tick(2000);
+        assert!(s.done());
+    }
+
+    #[test]
+    fn bilan_couvre_les_lettres() {
+        let s = Session::new(Drill::Review, &none(), layout(), 42);
+        assert!(s.text.len() >= TEXT_LEN - 1);
+        // À 40 mots/min, trois minutes font 600 caractères.
+        let start: String = s.text[..600].iter().collect();
+        for c in "abcdefghijlmnopqrstuvxyzéèçkw".chars() {
+            assert!(start.matches(c).count() >= MIN_DRILL_COUNT as usize, "{c} : {}", start.matches(c).count());
+        }
+    }
+
+    #[test]
+    fn le_texte_vise_les_difficultes() {
+        let share = |drill, needs: &HashMap<Spot, f64>, what: &dyn Fn(&str) -> usize| {
+            let s = Session::new(drill, needs, layout(), 7);
+            what(&s.text.iter().collect::<String>()) as f64 / s.text.len() as f64
+        };
+        let x = |t: &str| t.matches('x').count();
+        assert!(share(Drill::Words, &HashMap::from([(Spot::key(b'X'), 0.8)]), &x) > 5.0 * share(Drill::Words, &none(), &x));
+        let ou = |t: &str| t.matches("ou").count();
+        assert!(share(Drill::Links, &HashMap::from([(pair('O', 'U', false), 0.8)]), &ou) > 2.0 * share(Drill::Links, &none(), &ou));
+        // Passage d'un mot fini par « e » à un mot commencé par « p ».
+        let ep = |t: &str| t.matches("e p").count();
+        assert!(share(Drill::Links, &HashMap::from([(pair('E', 'P', true), 0.8)]), &ep) > 3.0 * share(Drill::Links, &none(), &ep));
+        // Des mots variés, même pour une seule difficulté.
+        let s = Session::new(Drill::Words, &HashMap::from([(Spot::key(b'P'), 0.8), (Spot::key(180), 1.2)]), layout(), 7);
+        let start: String = s.text[..600].iter().collect();
+        let words: Vec<_> = start.split(' ').collect();
+        assert!(words.iter().collect::<std::collections::HashSet<_>>().len() * 10 >= words.len() * 8, "{start}");
+        // Jamais le même mot trop près.
+        let s = Session::new(Drill::Words, &HashMap::from([(Spot::key(183), 3.0)]), layout(), 9);
+        let text: String = s.text.iter().collect();
+        let words: Vec<_> = text.split(' ').collect();
+        assert!(words.windows(SPACING + 1).all(|w| !w[1..].contains(&w[0])));
+        // Clavier sans accents : les mots impossibles sont écartés.
+        let mut plain = layout();
+        plain.retain(|c, _| c.is_ascii());
+        assert!(Session::new(Drill::Quotes, &none(), plain.clone(), 3).text.iter().all(char::is_ascii));
+        assert!(!Session::new(Drill::Words, &none(), plain, 3).text.is_empty());
+    }
+
+    #[test]
+    fn citations_et_lignes() {
+        let s = Session::new(Drill::Quotes, &none(), layout(), 5);
+        assert_eq!(s.quotes.len(), QUOTES.lines().count());
+        let q = s.quote().unwrap();
+        assert_eq!(q.from, 0);
+        for q in &s.quotes {
+            let l = s.lines(q.from, q.to, 44);
+            assert!(l.len() <= 6 && l[0].0 == q.from && l.last().unwrap().1 == q.to && l.windows(2).all(|w| w[0].1 == w[1].0));
+            assert!(l.iter().all(|(a, b)| b - a <= 45));
+        }
+    }
+
+    #[test]
+    fn objectif_selon_la_source() {
+        let few = keys('F', 300, 3);
+        assert_eq!(choose(&few, &few, &[]), None, "pas assez de frappes");
+        assert!(!known(&few, false) && known(&keys('F', 300, 8), false) && !known(&keys('F', 300, 8), true));
+        // Seul l'exercice a assez de détail, le cas courant au début.
+        let g = choose(&few, &keys('F', 290, 10), &[]).unwrap();
+        assert_eq!((g.spot, g.daily, g.start, g.target), (Spot::key(b'F'), false, 290, 255));
+        // Dès que la frappe normale suffit, elle passe devant.
+        let g = choose(&keys('C', 160, 30), &keys('F', 290, 10), &[]).unwrap();
+        assert_eq!((g.spot, g.daily, g.target), (Spot::key(b'C'), true, 140));
+        assert_eq!(choose(&keys('C', 105, 30), &few, &[]), None, "rien de lent");
+        assert_eq!(choose(&keys('C', 160, 30), &few, &[Spot::key(b'C')]), None, "déjà travaillée");
+        // Sans viser mieux que la médiane.
+        assert_eq!(choose(&keys('C', 112, 30), &few, &[]).unwrap().target, 100);
+        // Atteint seulement avec assez de frappes.
+        let t = |count, mean| Tally { count, ms: count * mean, errors: 0 };
+        assert!(!reached(&g, &t(19, 100)) && reached(&g, &t(20, 140)) && !reached(&g, &t(50, 141)));
+        assert!(!reached(&g, &Tally::default()));
+    }
+
+    #[test]
+    fn difficultes_sans_melange() {
+        let mut d = keys('F', 200, 10);
+        d.get_mut(&Spot::key(b'A')).unwrap().errors = 5;
+        let n = needs(&Tallies::new(), &d);
+        assert_eq!(worst(&n, false, 5), [Spot::key(b'F'), Spot::key(b'A')]);
+        // Les passages d'un mot à l'autre ont leur propre médiane.
+        d.extend(tally(&[(pair('A', 'B', false), 9, 100, 0), (pair('B', 'C', false), 9, 100, 0), (pair('C', 'D', false), 9, 100, 0),
+            (pair('A', 'B', true), 9, 210, 0), (pair('B', 'C', true), 9, 200, 0), (pair('C', 'D', true), 9, 400, 0)]));
+        assert_eq!(worst(&needs(&Tallies::new(), &d), true, 5), [pair('C', 'D', true)]);
+    }
+}

@@ -1,6 +1,9 @@
 //! L'écran « Aujourd'hui », les jours passés et l'historique, dessinés par Windows (Direct2D) sans moteur web.
 //! Il tourne dans un processus à part : fermer la fenêtre rend toute la mémoire.
 
+#[path = "training.rs"]
+mod training;
+
 use std::{cell::RefCell, collections::HashMap, ffi::c_void, path::{Path, PathBuf}};
 use windows::{
     Foundation::Numerics::Matrix3x2,
@@ -14,6 +17,7 @@ use windows::{
 };
 use declic::{
     day::{self, KeyView, Range, Raw, View, app_name, civil, day_number, duration, long_date, number, short_date, words},
+    exercise::Drill,
     history::{self, MONTH, Point, SPAN, Trend, YEAR},
     policy::Approved,
     store,
@@ -23,6 +27,8 @@ pub static FONT: &[u8] = include_bytes!("../assets/RethinkSans.ttf");
 const CLASS: PCWSTR = if crate::ESSAI { w!("Declic-ecran-essai") } else { w!("Declic-ecran") };
 /// De nouveaux chiffres sont dans le journal.
 pub const MSG_REFRESH: u32 = WM_APP + 1;
+/// Compte à rebours de l'exercice.
+const TIMER_DRILL: usize = 2;
 /// Taille de la maquette ; tout est mis à l'échelle de la fenêtre.
 const W: f32 = 1280.0;
 const H: f32 = 780.0;
@@ -52,6 +58,10 @@ enum Page {
     Today,
     Day(i64),
     History { year: bool, end: Option<i64> },
+    /// Choix d'un exercice, exercice en cours, puis résultat.
+    Train,
+    Drill,
+    Result,
 }
 
 /// Ce qui réagit à la souris.
@@ -61,6 +71,8 @@ enum Spot {
     Go(Page),
     /// Jour ou semaine de la courbe, par son rang.
     Point(usize),
+    Start(Drill),
+    NextGoal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,6 +105,7 @@ struct Screen {
     today: i64,
     past: store::Past,
     history: history::View,
+    training: training::Training,
     /// Pages voisines, pour les flèches.
     around: [Option<Page>; 2],
     /// Zones actives, en coordonnées de la maquette.
@@ -319,6 +332,14 @@ impl Screen {
         let today = self.today;
         let day = match self.page {
             Page::History { year, end } => return self.load_history(year, end.unwrap_or(today)),
+            // Rien à relire pendant l'exercice.
+            Page::Drill => return,
+            Page::Train | Page::Result => {
+                self.error = None;
+                self.around = [None; 2];
+                self.date = if self.page == Page::Train { "Exercices" } else { "Exercice terminé" }.into();
+                return self.load_training();
+            }
             Page::Day(d) if d < today => d,
             _ => {
                 self.page = Page::Today;
@@ -344,6 +365,9 @@ impl Screen {
             self.raw.earlier.map(|m| go(local_day(m))),
             past.then(|| self.raw.later.map_or(Page::Today, |m| go(local_day(m)))),
         ];
+        if !past {
+            self.load_training();
+        }
     }
 
     fn load_history(&mut self, year: bool, end: i64) {
@@ -391,6 +415,8 @@ impl Screen {
                     Page::History { year: false, end: (end < self.today).then_some(end) }
                 });
             }
+            Some(Spot::Start(drill)) => self.start(drill),
+            Some(Spot::NextGoal) => self.next_goal(),
             Some(Spot::Key(_)) | None => {}
         }
     }
@@ -427,8 +453,12 @@ impl Screen {
 
         // En-tête
         self.spots.clear();
+        if self.page == Page::Drill {
+            return training::draw_session(&mut p, &self.training, &self.labels);
+        }
         let wide = p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
-        for (i, name) in ["‹", "›"].into_iter().enumerate() {
+        let training = matches!(self.page, Page::Train | Page::Result);
+        for (i, name) in ["‹", "›"].into_iter().enumerate().filter(|_| !training) {
             let r = rect(51.0 + wide + 16.0 + i as f32 * 34.0, 34.0, 28.0, 26.0);
             let to = self.around[i].map(Spot::Go);
             p.button(name, r, false, to.is_some_and(on), to.is_some())?;
@@ -441,9 +471,10 @@ impl Screen {
             ("1 an", 58.0, Page::History { year: true, end: None }, shown == Some(true)),
             ("30 jours", 80.0, Page::History { year: false, end: None }, shown == Some(false)),
             ("Historique", 100.0, Page::History { year: false, end: None }, false),
+            ("S’entraîner", 104.0, Page::Train, false),
         ] {
             // Le jour même, un seul bouton ; dans l'historique, le choix de la période.
-            if match name { "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some(), _ => shown.is_none() } {
+            if match name { "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some() || training, "S’entraîner" => self.page != Page::Today, _ => shown.is_none() } {
                 continue;
             }
             left -= w;
@@ -457,6 +488,11 @@ impl Screen {
         }
         if shown.is_some() {
             return draw_history(&mut p, &self.history, self.hover, &mut self.spots, &self.labels);
+        }
+        match self.page {
+            Page::Train => return training::draw_choice(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
+            Page::Result => return training::draw_result(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
+            _ => {}
         }
         let past = self.page != Page::Today;
         let empty = v.total.keys == 0;
@@ -484,26 +520,19 @@ impl Screen {
         }
 
         // Clavier
-        for (i, (scans, left, right)) in ROWS.iter().enumerate() {
-            let y = 193.0 + i as f32 * 71.0;
-            let n = scans.len() as f32;
-            let w = (864.0 - left - right - 7.0 * (n - 1.0)) / n;
-            for (j, scan) in scans.iter().enumerate() {
-                let vk = unsafe { MapVirtualKeyExW(*scan, MAPVK_VSC_TO_VK, GetKeyboardLayout(0)) } as u8;
-                let r = rect(51.0 + left + j as f32 * (w + 7.0), y, w, 60.0);
-                let text = self.labels.get(&vk).cloned().unwrap_or_default();
-                match v.keys.iter().find(|k| k.vk == vk) {
-                    Some(k) => {
-                        let (bg, fg) = LEVELS[k.level];
-                        p.boxed(rect(r.left, y + 4.0, w, 60.0), 7.0, if on(Spot::Key(vk)) { INK } else { EDGE });
-                        p.boxed(r, 7.0, bg);
-                        p.cap(&text, r, 22.0, true, fg)?;
-                        self.spots.push((r, Spot::Key(vk)));
-                    }
-                    None => {
-                        p.boxed(r, 7.0, BLANK);
-                        p.cap(&text, r, 17.0, false, BLANK_INK)?;
-                    }
+        for (vk, r) in board(51.0, 193.0) {
+            let text = self.labels.get(&vk).cloned().unwrap_or_default();
+            match v.keys.iter().find(|k| k.vk == vk) {
+                Some(k) => {
+                    let (bg, fg) = LEVELS[k.level];
+                    p.boxed(D2D_RECT_F { top: r.top + 4.0, bottom: r.bottom + 4.0, ..r }, 7.0, if on(Spot::Key(vk)) { INK } else { EDGE });
+                    p.boxed(r, 7.0, bg);
+                    p.cap(&text, r, 22.0, true, fg)?;
+                    self.spots.push((r, Spot::Key(vk)));
+                }
+                None => {
+                    p.boxed(r, 7.0, BLANK);
+                    p.cap(&text, r, 17.0, false, BLANK_INK)?;
                 }
             }
         }
@@ -524,20 +553,24 @@ impl Screen {
             }
         }
 
-        // Enchaînements lents
-        p.text(if past { "Tes enchaînements lents" } else { "À travailler" }, 959.0, 193.0, 270.0, 21.0, true, Left, INK)?;
-        if pairs.is_empty() {
-            p.rule(959.0, 231.0, 270.0);
-            p.text(if past { "Aucun enchaînement assez fréquent ce jour-là." } else { "Tes enchaînements lents apparaîtront ici quand tu auras tapé les mêmes lettres assez souvent." }, 959.0, 243.0, 270.0, 17.0, false, Left, SOFT)?;
-        }
-        for (i, (name, ms)) in pairs.iter().enumerate() {
-            let y = 231.0 + i as f32 * 45.0;
-            p.rule(959.0, y, 270.0);
-            p.text(name, 959.0, y + 11.0, 180.0, 17.0, true, Left, INK)?;
-            p.text(ms, 1129.0, y + 11.0, 100.0, 17.0, false, Right, SOFT)?;
-        }
-        if let Some(ms) = v.other_pairs {
-            p.text(&format!("Tes autres enchaînements {} {ms}\u{a0}ms en moyenne.", if past { "ont pris" } else { "prennent" }), 959.0, 376.0, 270.0, 17.0, false, Left, SOFT)?;
+        // Aujourd'hui, l'objectif ; un jour passé, ses enchaînements lents.
+        if past {
+            p.text("Tes enchaînements lents", 959.0, 193.0, 270.0, 21.0, true, Left, INK)?;
+            if pairs.is_empty() {
+                p.rule(959.0, 231.0, 270.0);
+                p.text("Aucun enchaînement assez fréquent ce jour-là.", 959.0, 243.0, 270.0, 17.0, false, Left, SOFT)?;
+            }
+            for (i, (name, ms)) in pairs.iter().enumerate() {
+                let y = 231.0 + i as f32 * 45.0;
+                p.rule(959.0, y, 270.0);
+                p.text(name, 959.0, y + 11.0, 180.0, 17.0, true, Left, INK)?;
+                p.text(ms, 1129.0, y + 11.0, 100.0, 17.0, false, Right, SOFT)?;
+            }
+            if let Some(ms) = v.other_pairs {
+                p.text(&format!("Tes autres enchaînements ont pris {ms}\u{a0}ms en moyenne."), 959.0, 376.0, 270.0, 17.0, false, Left, SOFT)?;
+            }
+        } else {
+            training::draw_goal(&mut p, &self.training, 959.0, self.hover, &mut self.spots, &self.labels)?;
         }
 
         // Journée
@@ -712,10 +745,26 @@ fn draw_trend(p: &mut Pen, x: f32, y: f32, t: &Trend, labels: &HashMap<u8, Strin
     Ok(())
 }
 
+/// Touches du clavier et leur place, à partir du coin en haut à gauche.
+fn board(x: f32, y: f32) -> Vec<(u8, D2D_RECT_F)> {
+    ROWS.iter().enumerate().flat_map(|(i, (scans, left, right))| {
+        let n = scans.len() as f32;
+        let w = (864.0 - left - right - 7.0 * (n - 1.0)) / n;
+        scans.iter().enumerate().map(move |(j, scan)| {
+            let vk = unsafe { MapVirtualKeyExW(*scan, MAPVK_VSC_TO_VK, GetKeyboardLayout(0)) } as u8;
+            (vk, rect(x + left + j as f32 * (w + 7.0), y + i as f32 * 71.0, w, 60.0))
+        })
+    }).collect()
+}
+
 /// Échelle et décalage pour centrer la maquette dans la fenêtre.
 fn fit(w: f32, h: f32) -> (f32, f32, f32) {
     let s = (w / W).min(h / H).max(0.1);
     (s, (w - W * s) / 2.0, (h - H * s) / 2.0)
+}
+
+fn drilling() -> bool {
+    with(|s| s.page == Page::Drill) == Some(true)
 }
 
 unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -725,6 +774,13 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
     match m {
         WM_PAINT => {
             let _ = with(|s| s.paint(h));
+            // Lu par exercice.py : ce qui reste à taper.
+            #[cfg(feature = "essai")]
+            if let Some(t) = with(|s| s.remaining()) {
+                unsafe {
+                    let _ = SetWindowTextW(h, &HSTRING::from(t));
+                }
+            }
             unsafe {
                 let _ = ValidateRect(h, None);
             }
@@ -771,6 +827,9 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         WM_LBUTTONDOWN => {
             if let Some(at) = point(h, l) {
                 with(|s| s.click(at));
+                if drilling() {
+                    unsafe { SetTimer(h, TIMER_DRILL, 250, None) };
+                }
             }
             redraw();
         }
@@ -779,6 +838,44 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 SetCursor(LoadCursorW(None, IDC_HAND).unwrap_or_default());
             }
             return LRESULT(1);
+        }
+        // Exercice : l'heure vient de la touche enfoncée, la lettre du message qui suit.
+        // Une touche maintenue se répète : seule la correction en profite.
+        WM_KEYDOWN | WM_CHAR | WM_DEADCHAR if w.0 as u16 != VK_ESCAPE.0 && drilling() => {
+            let held = l.0 >> 30 & 1 == 1;
+            let changed = with(|s| {
+                match m {
+                    WM_KEYDOWN => s.key_down(unsafe { GetMessageTime() } as u32 as u64, w.0 as u8),
+                    WM_DEADCHAR if !held => s.dead_key(),
+                    WM_CHAR if !held || w.0 == 8 => s.typed(char::from_u32(w.0 as u32).unwrap_or('\0')),
+                    _ => {}
+                }
+                if s.page != Page::Drill {
+                    s.load();
+                }
+            });
+            if m != WM_KEYDOWN && changed.is_some() {
+                redraw();
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if w.0 == TIMER_DRILL => {
+            if drilling() {
+                let changed = with(|s| {
+                    let changed = s.tick();
+                    if s.page != Page::Drill {
+                        s.load();
+                    }
+                    changed
+                });
+                if changed == Some(true) {
+                    redraw();
+                }
+            } else {
+                unsafe {
+                    let _ = KillTimer(h, TIMER_DRILL);
+                }
+            }
         }
         WM_KEYDOWN if [VK_LEFT.0, VK_RIGHT.0].contains(&(w.0 as u16)) => {
             with(|s| if let Some(page) = s.around[(w.0 as u16 == VK_RIGHT.0) as usize] { s.go(page) });
@@ -802,10 +899,30 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             with(Screen::load);
             redraw();
         }
-        WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 => unsafe {
-            let _ = DestroyWindow(h);
-        },
+        // Échap revient d'un pas : exercice, choix, écran du jour, puis ferme.
+        WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 => {
+            let back = with(|s| {
+                match s.page {
+                    Page::Drill => {
+                        s.stop();
+                        s.load();
+                    }
+                    Page::Train | Page::Result => s.go(Page::Today),
+                    _ => return false,
+                }
+                true
+            });
+            if back == Some(true) {
+                redraw();
+            } else {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
         WM_DESTROY => {
+            // Fenêtre fermée en plein exercice : il est gardé s'il est assez long.
+            with(Screen::stop);
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }
@@ -832,7 +949,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
             error: None, date: String::new(), labels, spots: vec![], hover: None,
-            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), around: [None; 2],
+            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), around: [None; 2],
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));
@@ -861,6 +978,8 @@ pub fn run(folder: &Path) -> Result<()> {
         let _ = SetForegroundWindow(h);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            // Produit les lettres, accents compris, pour les exercices.
+            let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
         // Avant la fin du processus, tant que les bibliothèques sont encore là.

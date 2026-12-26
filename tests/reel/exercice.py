@@ -1,0 +1,144 @@
+"""Essai des exercices et de l'objectif, sans prendre le clavier : les touches sont envoyées à la seule fenêtre de test.
+
+Ne pas toucher au clavier pendant l'essai : une touche Ctrl ou Maj réelle se mêlerait aux touches envoyées.
+
+Usage : python exercice.py <declic.exe compilé avec --features essai> <dossier temporaire> [--clavier]
+
+--clavier : court essai à part, avec de vraies touches simulées et la mesure en marche (prévenir avant).
+Il vérifie que l'exercice n'entre pas dans la frappe normale, même si Déclic est autorisé par erreur.
+"""
+import atexit, ctypes, os, pathlib, shutil, sqlite3, subprocess, sys, time
+import win32con, win32gui, win32process, win32ui
+from PIL import Image
+
+exe, tmp = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve() / "exercice"
+shutil.rmtree(tmp, ignore_errors=True); data = tmp / "donnees"; data.mkdir(parents=True)
+user = ctypes.windll.user32; user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)); failed = []
+
+def check(label, ok, detail=""):
+    if not ok: failed.append(label)
+    print("OK   " if ok else "ECHEC", label, detail, flush=True)
+
+def shot(name):
+    l, t, r, b = win32gui.GetWindowRect(h); w, hh = r - l, b - t
+    dc = win32gui.GetWindowDC(h); a = win32ui.CreateDCFromHandle(dc); m = a.CreateCompatibleDC(); bmp = win32ui.CreateBitmap()
+    bmp.CreateCompatibleBitmap(a, w, hh); m.SelectObject(bmp); user.PrintWindow(h, m.GetSafeHdc(), 2)
+    Image.frombuffer("RGB", (w, hh), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1).save(tmp / f"{name}.png")
+    win32gui.DeleteObject(bmp.GetHandle()); m.DeleteDC(); a.DeleteDC(); win32gui.ReleaseDC(h, dc)
+
+def click(x, y):
+    if win32gui.IsIconic(h): raise SystemExit("INVALIDE : la fenêtre de test a été réduite, relancer")
+    _, _, r, b = win32gui.GetClientRect(h); s = min(r / 1280, b / 780); ox, oy = (r - 1280 * s) / 2, (b - 780 * s) / 2
+    win32gui.SendMessage(h, win32con.WM_LBUTTONDOWN, 1, int(oy + y * s) << 16 | int(ox + x * s)); time.sleep(.15)
+
+def start():
+    global h
+    p = subprocess.Popen([exe, "--ecran"], env={**os.environ, "DECLIC_ESSAI": str(data)}, stderr=open(tmp / "fautes.txt", "w"))
+    end = time.time() + 5; h = 0
+    while not h and time.time() < end: h = win32gui.FindWindow("Declic-ecran-essai", None); time.sleep(.02)
+    time.sleep(.5); return p
+
+def press(vk, held=False):
+    win32gui.PostMessage(h, win32con.WM_KEYDOWN, vk, user.MapVirtualKeyW(vk, 0) << 16 | 1 | (1 << 30 if held else 0))
+
+def rows(sql):
+    if not (data / "journal.db").exists(): return [(0,)]
+    c = sqlite3.connect(data / "journal.db"); r = c.execute(sql).fetchall(); c.close(); return r
+
+LAYOUT = user.GetKeyboardLayout(0); DEAD = {"â": "a", "ê": "e", "î": "i", "ô": "o", "û": "u"}
+def keys(c):
+    if c in DEAD: return [user.VkKeyScanExW(ord("^"), LAYOUT) & 255, user.VkKeyScanExW(ord(DEAD[c]), LAYOUT) & 255]
+    if c == "ë" or c == "ï": return None          # demande Maj, impossible à envoyer à une seule fenêtre
+    return [user.VkKeyScanExW(ord(c), LAYOUT) & 255]
+def state():
+    """Version d'essai : le titre donne la position et ce qui reste à taper."""
+    at, bar, rest = win32gui.GetWindowText(h).partition("|"); return (int(at), rest) if bar else (-1, "")
+text = lambda: state()[1]
+
+def moved(at):
+    """Attend que la fenêtre ait vraiment traité la touche : lire trop tôt décalerait tout d'une lettre."""
+    end = time.time() + 3
+    while (now := state()[0]) == at and time.time() < end: time.sleep(.003)
+    if now not in (at + 1, -1):
+        held = [k for k in (16, 17, 18, 20, 91) if user.GetAsyncKeyState(k) & 0x8000]
+        raise SystemExit(f"INVALIDE : position {now} après {at}, reste {state()[1][:12]!r}, touches de contrôle {held}, au premier plan : {win32gui.GetForegroundWindow() == h}")
+
+def write(seconds, step=.085, slow=(), wrong=0, words=False):
+    """Recopie le texte demandé ; les touches de `slow` prennent plus de temps, une faute toutes les `wrong` lettres."""
+    end, n, faults, missed = time.time() + seconds, 0, 0, -1
+    while time.time() < end:
+        at, rest = state()
+        if not rest: break
+        c = rest[0]; k = keys(c); n += 1
+        if k is None: k = [32]; faults += 1        # faute assumée
+        time.sleep(step + (.13 if c in slow else 0))
+        if wrong and n % wrong == 0 and k != [32] and at != missed:
+            press(ord("W") if c != "w" else ord("X")); faults += 1
+            if words: time.sleep(.15); missed = at
+            else: moved(at)
+            continue
+        for vk in k: press(vk); time.sleep(.02)
+        moved(at)
+    return n, faults
+
+if "--clavier" in sys.argv:
+    (data / "applications.txt").write_text("declic.exe = complet\n", "utf-8")
+    main = subprocess.Popen([exe], env={**os.environ, "DECLIC_ESSAI": str(data)}, stderr=subprocess.DEVNULL); atexit.register(main.kill)
+    time.sleep(1); p = start(); atexit.register(p.kill); user.keybd_event(win32con.VK_MENU, 0, 0, 0); win32gui.SetForegroundWindow(h)
+    user.keybd_event(win32con.VK_MENU, 0, 2, 0); time.sleep(.5); click(1094, 475)
+    def real(code):
+        vk, shift = code & 255, code >> 8 & 1
+        if shift: user.keybd_event(16, 0, 0, 0)
+        user.keybd_event(vk, user.MapVirtualKeyW(vk, 0), 0, 0); user.keybd_event(vk, user.MapVirtualKeyW(vk, 0), 2, 0)
+        if shift: user.keybd_event(16, 0, 2, 0)
+    def write_real(seconds):
+        end, n = time.time() + seconds, 0
+        while time.time() < end and (rest := text()):
+            if win32gui.GetForegroundWindow() != h: raise SystemExit("fenêtre de test plus au premier plan : essai arrêté")
+            at = state()[0]; c = rest[0]; two = {**{k: "^" + v for k, v in DEAD.items()}, "ë": "¨e", "ï": "¨i"}.get(c, c); n += 1
+            for k in two: real(user.VkKeyScanExW(ord(k), LAYOUT)); time.sleep(.05)
+            moved(at)
+        return n
+    def finish():
+        press(win32con.VK_ESCAPE); time.sleep(1); return rows("SELECT chars, missed FROM exercises ORDER BY id DESC LIMIT 1")
+    n = write_real(33)
+    r = finish()
+    # Une citation : majuscules et ponctuation, donc la touche Maj.
+    click(367, 663); click(960, 481); shift = write_real(33); q = finish()
+    check("citation avec Maj, sans faute", q == [(shift, 0)], f"{q} pour {shift}")
+    win32gui.PostMessage(win32gui.FindWindow("Declic-essai", None), win32con.WM_CLOSE, 0, 0); main.wait(5)
+    check("vraies touches, accents compris, sans faute", r == [(n, 0)], f"{r} pour {n}")
+    check("la mesure n'a rien compté", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
+    print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
+
+p = start(); atexit.register(p.kill); shot("sans-donnees")
+check("aucun titre hors exercice", text() == "")
+click(1094, 475); check("le bilan démarre depuis l'objectif", len(text()) == 40, repr(text())); shot("bilan-debut")
+write(4); shot("bilan"); press(win32con.VK_ESCAPE); time.sleep(.4)
+check("arrêté trop tôt : rien n'est gardé", text() == "" and not rows("SELECT count(*) FROM exercises")[0][0])
+shot("choix-vide"); click(959, 611)
+proc = win32process.GetProcessTimes; c0 = proc(p._handle); t0 = time.time(); n, faults = write(36, .05, slow="ép", wrong=25); c1 = proc(p._handle)
+cost = sum(c1[k] - c0[k] for k in ("KernelTime", "UserTime")) / 1e4
+print(f"      {n} touches : {cost / n:.1f} ms de calcul par touche, {cost / 10 / (time.time() - t0):.1f} % d'un cœur")
+press(win32con.VK_ESCAPE); time.sleep(.6); shot("resultat")
+r = rows("SELECT kind, chars, missed, active_ms FROM exercises"); check("bilan gardé", len(r) == 1 and r[0][0] == 0, str(r)); check("fautes comptées juste", r[0][2] == faults, f"{r[0][2]} pour {faults}")
+check("rien dans la frappe normale", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
+g = rows("SELECT first, second, start_ms, target_ms, daily FROM goals"); check("un seul objectif, sur une touche ralentie", len(g) == 1 and g[0][4] == 0, str(g))
+press(win32con.VK_ESCAPE); time.sleep(.4); shot("objectif"); click(1069, 47); shot("choix")
+
+click(150, 481); first = text(); word = first.split()[0]; press(ord("W") if word[0] != "w" else ord("X")); time.sleep(.2)
+check("mots : une faute n'avance pas", text().split()[0] == word); shot("mots-faute"); write(3, wrong=6, words=True); shot("mots")
+was = text(); [press(ord("K"), held=True) for _ in range(5)]; time.sleep(.2); check("touche maintenue ignorée", text() == was)
+time.sleep(1); press(win32con.VK_ESCAPE); time.sleep(.3)
+click(555, 481); write(3, wrong=9); shot("enchainements"); press(win32con.VK_ESCAPE); time.sleep(.3)
+click(960, 481); first = text(); shot("citation-debut"); press(ord("W")); time.sleep(.2); check("citation : une faute avance", text() != first)
+spent = lambda: sum(proc(p._handle)[k] for k in ("KernelTime", "UserTime")) / 1e4
+time.sleep(2.5); c = spent(); time.sleep(4); idle = spent() - c; check("exercice laissé en plan : presque rien", idle < 40, f"{idle:.0f} ms de calcul en 4 s")
+press(win32con.VK_BACK); time.sleep(.2); check("citation : on peut corriger", text() == first)
+press(ord("W")); time.sleep(.2)
+write(5); shot("citation")
+win32gui.SetWindowPos(h, 0, 0, 0, 820, 540, win32con.SWP_NOMOVE | win32con.SWP_NOZORDER); time.sleep(.3); shot("citation-petite")
+press(win32con.VK_ESCAPE); time.sleep(.3)
+[press(win32con.VK_ESCAPE) or time.sleep(.3) for _ in range(2)]
+check("Échap revient puis ferme", p.wait(5) == 0)
+print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))

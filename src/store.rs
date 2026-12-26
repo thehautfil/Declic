@@ -1,7 +1,7 @@
 //! Journal sur disque, avec le SQLite fourni par Windows (`winsqlite3.dll`).
 //! La base n'est ouverte que le temps d'une écriture ou d'une lecture.
 
-use crate::{day::{Range, Raw, Sum}, history::{self, Detail}, stats::Totals};
+use crate::{day::{Range, Raw, Sum}, exercise::{self, Goal, Record, Spot, Tallies, Tally}, history::{self, Detail}, stats::Totals};
 use std::{collections::HashMap, ffi::{CStr, CString, c_char, c_int, c_void}, path::{Path, PathBuf}, ptr, sync::OnceLock};
 use windows::{Win32::System::LibraryLoader::*, core::{PCSTR, w}};
 
@@ -23,8 +23,8 @@ struct Api {
     busy_timeout: unsafe extern "system" fn(Ptr, c_int) -> c_int,
 }
 
-/// Format du journal. 2 : détail par touche et par enchaînement daté du jour.
-const VERSION: i64 = 2;
+/// Format du journal. 2 : détail par touche et par enchaînement daté du jour. 3 : exercices et objectifs.
+const VERSION: i64 = 3;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 const TRANSIENT: isize = -1;
@@ -123,7 +123,12 @@ impl Db {
             return Err("journal créé par une version plus récente de Déclic".into());
         }
         let undated = self.has_undated()?;
-        if undated {
+        // Un autre processus a pu convertir pendant l'attente du verrou.
+        if self.version()? == VERSION && !undated {
+            return Ok(());
+        }
+        // Une base toute neuve n'a rien à sauvegarder.
+        if undated || self.version()? > 0 {
             let to = (1..).map(|n| path.with_extension(if n == 1 { "ancien.db".into() } else { format!("ancien-{n}.db") }))
                 .find(|p| !p.exists()).unwrap();
             // Rien n'a encore été écrit sous ce verrou : le fichier est complet.
@@ -142,7 +147,18 @@ impl Db {
              CREATE TABLE IF NOT EXISTS pair_days(
                day INTEGER NOT NULL, first INTEGER NOT NULL, second INTEGER NOT NULL,
                count INTEGER NOT NULL, total_ms INTEGER NOT NULL,
-               PRIMARY KEY(day, first, second)) WITHOUT ROWID;",
+               PRIMARY KEY(day, first, second)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS exercises(
+               id INTEGER PRIMARY KEY, day INTEGER NOT NULL, kind INTEGER NOT NULL,
+               active_ms INTEGER NOT NULL, chars INTEGER NOT NULL, typed INTEGER NOT NULL, missed INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS exercise_spots(
+               exercise INTEGER NOT NULL, first INTEGER NOT NULL, second INTEGER NOT NULL, space INTEGER NOT NULL,
+               count INTEGER NOT NULL, total_ms INTEGER NOT NULL, errors INTEGER NOT NULL,
+               PRIMARY KEY(exercise, first, second, space)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS goals(
+               id INTEGER PRIMARY KEY, day INTEGER NOT NULL, exercise INTEGER NOT NULL, first INTEGER NOT NULL,
+               second INTEGER NOT NULL, space INTEGER NOT NULL, daily INTEGER NOT NULL, start_ms INTEGER NOT NULL,
+               target_ms INTEGER NOT NULL, state INTEGER NOT NULL);",
         )?;
         if undated {
             // Jour 0 : date inconnue. `WHERE true` lève une ambiguïté de syntaxe de SQLite.
@@ -401,6 +417,150 @@ pub fn history(path: &Path, midnights: &[i64], end: i64) -> Result<(history::Raw
     Ok((raw, first))
 }
 
+// ---- Exercices et objectifs : tables à part, jamais lues par la journée ni par l'historique.
+
+/// Jours de frappe normale et d'exercices pris en compte.
+const DAILY_DAYS: i64 = 14;
+const DRILL_DAYS: i64 = 30;
+/// État d'un objectif : en cours, atteint, ou changé.
+const ACTIVE: i64 = 0;
+const REACHED: i64 = 1;
+const DROPPED: i64 = 2;
+
+#[derive(Clone, Debug, Default)]
+pub struct Training {
+    pub daily: Tallies,
+    pub drills: Tallies,
+    pub goal: Option<Goal>,
+    pub reached: bool,
+    /// Mesures de l'objectif depuis qu'il existe : à l'exercice, et dans la frappe de tous les jours.
+    pub at_drill: Tally,
+    pub everyday: Tally,
+    /// Frappe de tous les jours avant l'objectif, pour voir si le progrès s'y transmet.
+    pub everyday_before: Tally,
+    /// Dernier exercice de chaque sorte : (sorte, vitesse, justesse).
+    pub last: Vec<(u8, u64, u64)>,
+}
+
+fn transaction(db: &Db, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    db.exec("BEGIN IMMEDIATE")?;
+    let result = f().and_then(|_| db.exec("COMMIT"));
+    if result.is_err() {
+        let _ = db.exec("ROLLBACK");
+    }
+    result
+}
+
+/// Garde un exercice, en tout ou rien.
+pub fn save_exercise(path: &Path, day: i64, r: &Record) -> Result<(), String> {
+    let db = Db::open(path)?;
+    transaction(&db, || {
+        db.prepare("INSERT INTO exercises(day, kind, active_ms, chars, missed, typed) VALUES(?1,?2,?3,?4,?5,?6)")?
+            .run(None, &[(1, day), (2, r.drill as i64), (3, r.ms as i64), (4, r.chars as i64), (5, r.missed as i64), (6, r.typed as i64)])?;
+        let id = db.one("SELECT max(id) FROM exercises")?;
+        let s = db.prepare("INSERT INTO exercise_spots VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+        for (k, v) in &r.spots {
+            s.run(None, &[(1, id), (2, k.first as i64), (3, k.second as i64), (4, k.space as i64),
+                (5, v.count as i64), (6, v.ms as i64), (7, v.errors as i64)])?;
+        }
+        Ok(())
+    })
+}
+
+fn tallies(db: &Db, sql: &str, args: &[i64]) -> Result<Tallies, String> {
+    let mut out = Tallies::new();
+    db.each(sql, args, |r| {
+        let spot = Spot { first: r.int(0) as u8, second: r.int(1) as u8, space: r.int(2) != 0 };
+        out.insert(spot, Tally { count: r.int(3), ms: r.int(4), errors: r.int(5) });
+    })?;
+    Ok(out)
+}
+
+/// Frappe normale entre deux jours compris. Le détail sans date (jour 0) n'est jamais lu.
+fn everyday(db: &Db, from: i64, to: i64) -> Result<Tallies, String> {
+    let mut c = Counts::new();
+    counts(db, from.max(1), to, &mut c)?;
+    Ok(c.into_iter().map(|((first, second), [count, ms, _])| (Spot { first, second, space: false }, Tally { count, ms, errors: 0 })).collect())
+}
+
+/// Difficultés, objectif en cours et progrès. Crée le premier objectif dès que les mesures suffisent.
+pub fn training(path: &Path, today: i64) -> Result<Training, String> {
+    let mut t = Training::default();
+    if !path.exists() {
+        return Ok(t);
+    }
+    let db = Db::open(path)?;
+    t.daily = everyday(&db, today - DAILY_DAYS + 1, today)?;
+    t.drills = tallies(&db,
+        "SELECT first, second, space, sum(count), sum(total_ms), sum(errors) FROM exercise_spots
+         WHERE exercise IN (SELECT id FROM exercises WHERE day>?1) GROUP BY 1, 2, 3", &[today - DRILL_DAYS])?;
+    db.each("SELECT kind, chars, active_ms, missed, typed FROM exercises WHERE id IN (SELECT max(id) FROM exercises GROUP BY kind)", &[],
+        |r| t.last.push((r.int(0) as u8, crate::stats::wpm(r.int(1), r.int(2)), exercise::accuracy(r.int(4), r.int(3)))))?;
+    let mut current = goal(&db)?;
+    if current.is_none() {
+        if let Some(g) = exercise::choose(&t.daily, &t.drills, &recent_goals(&db)?) {
+            transaction(&db, || add_goal(&db, today, &g))?;
+            current = goal(&db)?;
+        }
+    }
+    let Some((g, day, after, state)) = current else { return Ok(t) };
+    let spot = |t: Tallies| t.get(&g.spot).copied().unwrap_or_default();
+    // Le jour même mêle l'avant et l'après : le progrès de tous les jours se lit à partir du lendemain.
+    t.everyday = spot(everyday(&db, (day + 1).max(today - history::RECENT + 1), today)?);
+    t.everyday_before = spot(everyday(&db, day - DAILY_DAYS + 1, day)?);
+    // Les derniers exercices seulement, pour voir où tu en es et non une moyenne depuis le départ.
+    t.at_drill = spot(tallies(&db,
+        "SELECT first, second, space, sum(count), sum(total_ms), sum(errors) FROM exercise_spots WHERE exercise>?1 AND exercise IN
+         (SELECT exercise FROM exercise_spots WHERE first=?2 AND second=?3 AND space=?4 ORDER BY exercise DESC LIMIT 3) GROUP BY 1, 2, 3",
+        &[after, g.spot.first as i64, g.spot.second as i64, g.spot.space as i64])?);
+    t.goal = Some(g);
+    t.reached = state == REACHED;
+    if !t.reached && exercise::reached(&g, if g.daily { &t.everyday } else { &t.at_drill }) {
+        db.exec(&format!("UPDATE goals SET state={REACHED} WHERE id={} AND state={ACTIVE}", g.id))?;
+        t.reached = true;
+    }
+    Ok(t)
+}
+
+/// Objectif affiché : le dernier, sauf s'il a été changé. Avec son jour, le dernier exercice d'alors et son état.
+fn goal(db: &Db) -> Result<Option<(Goal, i64, i64, i64)>, String> {
+    let mut out = None;
+    db.each("SELECT id, first, second, space, daily, start_ms, target_ms, day, exercise, state FROM goals ORDER BY id DESC LIMIT 1", &[], |r| {
+        let spot = Spot { first: r.int(1) as u8, second: r.int(2) as u8, space: r.int(3) != 0 };
+        let g = Goal { id: r.int(0) as i64, spot, daily: r.int(4) != 0, start: r.int(5), target: r.int(6) };
+        out = (r.int(9) as i64 != DROPPED).then_some((g, r.int(7) as i64, r.int(8) as i64, r.int(9) as i64));
+    })?;
+    Ok(out)
+}
+
+/// Les trois derniers objectifs, à ne pas reproposer tout de suite.
+fn recent_goals(db: &Db) -> Result<Vec<Spot>, String> {
+    let mut out = vec![];
+    db.each("SELECT first, second, space FROM goals ORDER BY id DESC LIMIT 3", &[],
+        |r| out.push(Spot { first: r.int(0) as u8, second: r.int(1) as u8, space: r.int(2) != 0 }))?;
+    Ok(out)
+}
+
+fn add_goal(db: &Db, day: i64, g: &Goal) -> Result<(), String> {
+    db.prepare("INSERT INTO goals(day, exercise, first, second, space, daily, start_ms, target_ms, state)
+                SELECT ?1, (SELECT coalesce(max(id), 0) FROM exercises), ?2, ?3, ?4, ?5, ?6, ?7, 0
+                WHERE NOT EXISTS (SELECT 1 FROM goals WHERE state=0)")?
+        .run(None, &[(1, day), (2, g.spot.first as i64), (3, g.spot.second as i64), (4, g.spot.space as i64),
+            (5, g.daily as i64), (6, g.start as i64), (7, g.target as i64)])
+}
+
+/// Passe à un autre objectif. Sans autre difficulté nette, l'actuel reste : renvoie alors `false`.
+pub fn next_goal(path: &Path, today: i64) -> Result<bool, String> {
+    let t = training(path, today)?;
+    let db = Db::open(path)?;
+    let Some(g) = exercise::choose(&t.daily, &t.drills, &recent_goals(&db)?) else { return Ok(false) };
+    transaction(&db, || {
+        db.exec(&format!("UPDATE goals SET state={DROPPED} WHERE state={ACTIVE}"))?;
+        add_goal(&db, today, &g)
+    })?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,6 +743,88 @@ mod tests {
             }
         });
         assert!(!d.join("journal.ancien-2.db").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn record(slow: u64, count: u64) -> Record {
+        let spots = (b'A'..=b'L').map(|vk| (Spot::key(vk), Tally { count, ms: count * if vk == b'F' { slow } else { 100 }, errors: 1 })).collect();
+        Record { drill: exercise::Drill::Words, ms: 60_000, chars: 300, typed: 300, missed: 12, spots }
+    }
+
+    /// Un journal de la version précédente gagne les tables d'exercices sans rien perdre, avec une copie.
+    #[test]
+    fn version_2_vers_3() {
+        let d = folder("v3");
+        let path = d.join("journal.db");
+        let mut t = Totals::default();
+        t.minutes.insert((10, "a".into()), Volume { keys: 5, words: 1, corrections: 0, active_ms: 900 });
+        t.keys.insert((20_812, 65), Timing { count: 30, total_ms: 3000, corrected: 0 });
+        save(&path, &t).unwrap();
+        raw_db(&path).exec("DROP TABLE exercises; DROP TABLE exercise_spots; DROP TABLE goals; PRAGMA user_version=2;").unwrap();
+        std::thread::scope(|s| (0..4).for_each(|_| { s.spawn(|| assert_eq!(day(&path, 0).unwrap().keys, [(65, 30, 3000, 0)])); }));
+        assert_eq!(raw_db(&d.join("journal.ancien.db")).version().unwrap(), 2);
+        assert!(!d.join("journal.ancien-2.db").exists(), "une seule copie");
+        assert_eq!((since(&path, 0).unwrap(), Db::open(&path).unwrap().version().unwrap()), ((5, 1, 900), VERSION));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn exercices_a_part_de_la_frappe_normale() {
+        let d = folder("exercices");
+        let path = d.join("journal.db");
+        assert!(training(&path, 1000).unwrap().goal.is_none() && !path.exists());
+        let mut t = Totals::default();
+        t.minutes.insert((100, "a".into()), Volume { keys: 50, words: 9, corrections: 1, active_ms: 9000 });
+        t.keys.insert((1000, 70), Timing { count: 30, total_ms: 9000, corrected: 0 });
+        t.pairs.insert((1000, 70, 71), Timing { count: 30, total_ms: 9000, corrected: 0 });
+        save(&path, &t).unwrap();
+        let look = || {
+            let (mut h, first) = history(&path, &[0, 1440], 1000).unwrap();
+            h.details.sort_by_key(|d| (d.first, d.second));
+            (format!("{:?}", day(&path, 0).unwrap()), format!("{h:?} {first:?}"), since(&path, 0).unwrap())
+        };
+        let before = look();
+        save_exercise(&path, 1000, &record(300, 10)).unwrap();
+        assert_eq!(training(&path, 1000).unwrap().last, [(1, 60, 96)]);
+        assert_eq!(look(), before);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn objectif_du_choix_a_la_reussite() {
+        let d = folder("objectif");
+        let path = d.join("journal.db");
+        save_exercise(&path, 1000, &record(300, 10)).unwrap();
+        let t = training(&path, 1000).unwrap();
+        let g = t.goal.unwrap();
+        assert_eq!((g.spot, g.daily, g.start, g.target), (Spot::key(b'F'), false, 300, 265));
+        assert_eq!((t.at_drill.count, t.reached), (0, false), "l'exercice de départ ne prouve rien");
+        assert_eq!(training(&path, 1001).unwrap().goal, Some(g), "un seul objectif à la fois");
+        save_exercise(&path, 1001, &record(280, 20)).unwrap();
+        let t = training(&path, 1001).unwrap();
+        assert_eq!((t.at_drill.mean(), t.reached), (280, false));
+        for _ in 0..3 {
+            save_exercise(&path, 1002, &record(200, 20)).unwrap();
+        }
+        // Une fois atteint, il le reste, et la frappe normale est suivie à part.
+        let mut n = Totals::default();
+        n.keys.insert((1000, b'F'), Timing { count: 40, total_ms: 12_000, corrected: 0 });
+        n.keys.insert((1002, b'F'), Timing { count: 25, total_ms: 6000, corrected: 0 });
+        n.minutes.insert((1, "a".into()), Volume::default());
+        save(&path, &n).unwrap();
+        let t = training(&path, 1002).unwrap();
+        assert_eq!((t.at_drill.mean(), t.reached, t.everyday.mean(), t.everyday_before.mean()), (200, true, 240, 300));
+        save_exercise(&path, 1003, &record(400, 90)).unwrap();
+        assert!(training(&path, 1003).unwrap().reached);
+        // Aucune autre difficulté : l'objectif ne disparaît pas.
+        assert_eq!(next_goal(&path, 1003), Ok(false));
+        let mut other = record(100, 90);
+        other.spots.get_mut(&Spot::key(b'B')).unwrap().ms = 90 * 500;
+        save_exercise(&path, 1003, &other).unwrap();
+        assert_eq!(next_goal(&path, 1003), Ok(true));
+        let t = training(&path, 1003).unwrap();
+        assert_eq!((t.goal.unwrap().spot, t.reached), (Spot::key(b'B'), false));
+        assert_eq!(raw_db(&path).one("SELECT count(*) FROM goals WHERE state=0").unwrap(), 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

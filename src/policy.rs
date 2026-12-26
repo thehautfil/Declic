@@ -17,13 +17,15 @@ pub enum Denied {
     Secrets,
     Game,
     SharedHost,
+    /// L'écran de Déclic et ses exercices.
+    Itself,
     NotApproved,
 }
 
 impl Denied {
     /// Ces refus ne peuvent pas être levés par l'utilisateur.
     pub fn is_permanent(self) -> bool {
-        matches!(self, Denied::UnknownApp | Denied::Secrets | Denied::Game | Denied::SharedHost)
+        matches!(self, Denied::UnknownApp | Denied::Secrets | Denied::Game | Denied::SharedHost | Denied::Itself)
     }
 
     pub fn label(self) -> &'static str {
@@ -33,6 +35,7 @@ impl Denied {
             Denied::Secrets => "protégée, jamais mesurée",
             Denied::Game => "jeu, jamais mesuré",
             Denied::SharedHost => "non mesurable (application Windows partagée)",
+            Denied::Itself => "Déclic, jamais mesuré",
             Denied::NotApproved => "non mesurée",
         }
     }
@@ -105,6 +108,10 @@ pub fn judge_window(
     }
     if SHARED_HOSTS.contains(&exe.as_str()) {
         return Err(Denied::SharedHost);
+    }
+    // Les exercices ont leurs propres tables : ils ne doivent jamais entrer dans la frappe normale.
+    if exe == "declic.exe" {
+        return Err(Denied::Itself);
     }
     if paused {
         return Err(Denied::Paused);
@@ -243,6 +250,12 @@ mod tests {
         assert_eq!(judge(r"C:\Apps\NouveauJeu.exe", ""), Err(Denied::NotApproved));
         assert_eq!(judge_window(None, "", false, false, &ok()), Err(Denied::UnknownApp));
         assert_eq!(judge_window(Some(r"C:\Code.exe"), "", false, true, &ok()), Err(Denied::Paused));
+    }
+
+    #[test]
+    fn declic_ne_se_mesure_pas_meme_autorise() {
+        let a = Approved::parse("declic.exe = complet");
+        assert_eq!(judge_window(Some("C:\\Programs\\Declic\\Declic.exe"), "Déclic", false, false, &a), Err(Denied::Itself));
     }
 
     #[test]
