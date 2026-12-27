@@ -74,6 +74,7 @@ Le bouton **S'entraîner** propose trois exercices de 3 minutes. Le temps s'arr�
 - Quand l'objectif vient d'un exercice, Déclic montre aussi si le progrès se retrouve dans ta frappe de tous les jours.
 - Les exercices sont gardés à part. Ils ne changent ni ta vitesse du jour, ni ton historique. Un exercice de moins de 30 secondes n'est pas gardé.
 - Le passage d'un mot au suivant n'est mesuré que pendant les exercices.
+- Les textes sont en français et s'adaptent à la disposition choisie dans Windows (AZERTY, QWERTY, QWERTZ...) : ce qu'elle ne permet pas de taper est écarté. Sur un QWERTY américain ou britannique sans accents, il reste environ trois mots sur quatre, et 8 citations sur 38.
 
 ## L'historique
 

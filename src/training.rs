@@ -41,28 +41,32 @@ fn now() -> u64 {
 }
 
 /// Touches de chaque caractère des textes, selon la disposition du clavier.
-pub fn layout() -> Layout {
+fn layout(keyboard: HKL) -> Layout {
     let scan = |c: char| unsafe {
-        let n = VkKeyScanExW(c as u16, GetKeyboardLayout(0));
+        let n = VkKeyScanExW(c as u16, keyboard);
         // Avec Ctrl ou Alt (AltGr) : un raccourci de certaines dispositions, pas le geste habituel.
         (n != -1 && n >> 8 & 6 == 0).then_some(n as u8)
     };
     // La touche morte elle-même : `^` seul peut se trouver ailleurs, par exemple sur AltGr + 9.
     let dead_key = |c: char| (1..0x57u32).find_map(|code| unsafe {
-        let vk = MapVirtualKeyExW(code, MAPVK_VSC_TO_VK, GetKeyboardLayout(0));
+        let vk = MapVirtualKeyExW(code, MAPVK_VSC_TO_VK, keyboard);
         [0u8, 0x80].into_iter().find_map(|shift| {
             let mut state = [0u8; 256];
             state[VK_SHIFT.0 as usize] = shift;
             let mut b = [0u16; 4];
             // 4 : ne modifie pas l'état du clavier.
-            (vk != 0 && ToUnicodeEx(vk, code, &state, &mut b, 4, GetKeyboardLayout(0)) < 0 && b[0] == c as u16).then_some(vk as u8)
+            (vk != 0 && ToUnicodeEx(vk, code, &state, &mut b, 4, keyboard) < 0 && b[0] == c as u16).then_some(vk as u8)
         })
     });
     let mut l: Layout = ('a'..='z').chain('A'..='Z').chain("éèàùç'-,;:!?.âêîôûëïÔ".chars()).filter_map(|c| Some((c, (None, scan(c)?)))).collect();
-    for (dead, pairs) in [('^', ["âa", "êe", "îi", "ôo", "ûu", "ÔO"].as_slice()), ('¨', &["ëe", "ïi"])] {
+    for (dead, pairs) in [
+        ('^', ["âa", "êe", "îi", "ôo", "ûu", "ÔO"].as_slice()), ('¨', &["ëe", "ïi"]),
+        // Claviers canadien, espagnol, allemand, américain international...
+        ('`', &["àa", "èe", "ùu"]), ('´', &["ée"]), ('¸', &["çc"]), ('\'', &["ée", "çc"]), ('"', &["ëe", "ïi"]),
+    ] {
         for p in pairs {
             let mut c = p.chars();
-            if let (Some(whole), Some(base), Some(dead)) = (c.next(), c.next().and_then(scan), dead_key(dead).or_else(|| scan(dead))) {
+            if let (Some(whole), Some(base), Some(dead)) = (c.next(), c.next().and_then(scan), dead_key(dead)) {
                 l.entry(whole).or_insert((Some(dead), base));
             }
         }
@@ -91,7 +95,7 @@ impl Screen {
         self.load_training();
         let t = &mut self.training;
         if t.layout.is_empty() {
-            t.layout = layout();
+            t.layout = layout(unsafe { GetKeyboardLayout(0) });
         }
         let needs = exercise::needs(&t.data.daily, &t.data.drills);
         t.session = Some(Session::new(drill, &needs, t.layout.clone(), now()));
@@ -505,4 +509,41 @@ pub fn draw_goal(p: &mut Pen, t: &Training, x: f32, hover: Option<Spot>, spots: 
         start_button(p, "S’entraîner 3 min", button, advised(d), true, hover, spots)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::w;
+
+    /// Lit une vraie disposition de Windows, puis la retire si elle n'était pas déjà là.
+    fn read(name: windows::core::PCWSTR) -> Layout {
+        unsafe {
+            let mut list = [HKL::default(); 64];
+            let n = GetKeyboardLayoutList(Some(&mut list)) as usize;
+            let k = LoadKeyboardLayoutW(name, KLF_NOTELLSHELL).unwrap();
+            let l = layout(k);
+            if !list[..n].contains(&k) {
+                let _ = UnloadKeyboardLayout(k);
+            }
+            l
+        }
+    }
+
+    #[test]
+    fn accents_selon_la_disposition() {
+        let (e, a, c) = (b'E', b'A', b'C');
+        let french = read(w!("0000040c"));
+        assert_eq!((french[&'é'], french[&'ê']), ((None, 0x32), (Some(0xDD), e)));
+        // Américain simple : aucun accent, et `^` n'y est pas une touche morte.
+        let us = read(w!("00000409"));
+        assert!("éèàùçâêîôûëïÔ".chars().all(|c| !us.contains_key(&c)) && us.contains_key(&'w') && us.contains_key(&'\''));
+        let international = read(w!("00020409"));
+        assert_eq!((international[&'à'], international[&'ç']), ((Some(0xC0), a), (Some(0xDE), c)));
+        let canadian = read(w!("00001009"));
+        assert!(canadian[&'é'].0.is_none() && canadian[&'è'].0.is_some() && canadian[&'ç'].0.is_some());
+        for l in [&french, &international, &canadian, &read(w!("0000080c")), &read(w!("0000100c"))] {
+            assert!("éèàùçâêîôûëïÔ".chars().all(|c| l.contains_key(&c)));
+        }
+    }
 }
