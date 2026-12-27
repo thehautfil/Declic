@@ -38,6 +38,7 @@ Il n'enregistre que des totaux, jamais tes phrases.
 Une option, éteinte au départ, repère tes mots difficiles parmi une liste fixe
 de mots courants. Tout autre mot est oublié aussitôt.
 Tout reste sur ton PC, dans %LOCALAPPDATA%\Declic. Déclic n'envoie rien.
+Dans les réglages (la roue), tu peux exporter tes données ou tout effacer.
 Les gestionnaires de mots de passe et les jeux connus sont toujours refusés, et
 les champs de mot de passe ne sont pas comptés. Dans un terminal, un mot de passe
 n'est pas reconnaissable : seuls le nombre de touches et la vitesse comptent.
@@ -54,6 +55,8 @@ N'envoie pas ton journal : il n'est pas nécessaire.
 
 METTRE À JOUR, RETIRER
 
-Mettre à jour : télécharge la nouvelle version et relance Installer.cmd.
+Mettre à jour : télécharge la nouvelle version et relance Installer.cmd. Tes
+données sont gardées. Pour savoir s'il y en a une : réglages, « Voir les versions ».
+Le journal de la bêta 2 n'est plus lisible par la bêta 1.
 Retirer : double-clique sur Desinstaller.cmd. Ton journal est conservé ; pour
 l'effacer aussi, supprime le dossier %LOCALAPPDATA%\Declic.
