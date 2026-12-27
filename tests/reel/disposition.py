@@ -66,8 +66,8 @@ if "--frappe" in sys.argv:
     write(15); check("la fenêtre passe en QWERTY", request(field, us)); write(20); check("et revient", request(field, start)); write(5)
     win32gui.PostMessage(win32gui.FindWindow("Declic-essai", None), win32con.WM_CLOSE, 0, 0); app.wait(5); q.kill()
     keys = dict(rows("SELECT layout, sum(count) FROM layout_keys GROUP BY 1")); pairs = rows("SELECT layout, first, second, count FROM layout_pairs ORDER BY 4")
-    n = sorted(keys.values()); check("deux dispositions, chacune ses touches", len(n) == 2 and 0 not in keys and all(30 <= v <= 40 for v in n), n)
-    # Comme dans essai.py, quelques touches se perdent le temps de reconnaître le champ.
+    # Comme dans essai.py, les premières touches se perdent le temps de reconnaître le champ ; le changement, lui, n'en perd pas.
+    n = sorted(keys.values()); check("deux dispositions, chacune ses touches", len(n) == 2 and 0 not in keys and 30 <= n[0] and 38 <= n[1] <= 40, n)
     check("la vitesse réunit les deux", 68 <= rows("SELECT sum(keys) FROM minutes")[0][0] <= 80, rows("SELECT sum(keys) FROM minutes")[0][0])
     check("enchaînements séparés aussi", len(pairs) == 4 and all(c <= 20 for *_, c in pairs), [c for *_, c in pairs])
     check("les autres fenêtres gardent leur disposition", user.GetKeyboardLayout(0) == mine)
