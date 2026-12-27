@@ -141,7 +141,7 @@ impl Screen {
 }
 
 /// Interrupteur ; éteint et pâle s'il n'y a rien à régler.
-fn switch(p: &Pen, x: f32, y: f32, on: bool, active: bool, lit: bool) {
+pub fn switch(p: &Pen, x: f32, y: f32, on: bool, active: bool, lit: bool) {
     let r = rect(x, y, 46.0, 26.0);
     if lit {
         p.boxed(D2D_RECT_F { left: r.left - 2.0, top: r.top - 2.0, right: r.right + 2.0, bottom: r.bottom + 2.0 }, 15.0, EDGE);

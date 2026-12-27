@@ -9,7 +9,7 @@ import win32api, win32con, win32gui, win32process, win32ui
 from PIL import Image
 
 exe, tmp = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve() / "mots"
-shutil.rmtree(tmp, ignore_errors=True); data = tmp / "donnees"; data.mkdir(parents=True)
+shutil.rmtree(tmp, ignore_errors=True); data = tmp / "donnees"; data.mkdir(parents=True); (data / "applications.txt").write_text("", "utf-8")
 ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)); failed = []
 env = {**os.environ, "DECLIC_ESSAI": str(data)}; book = data / "mots.txt"
 kept = lambda: {l.split(" | ")[0]: l.split(" | ") for l in book.read_text("utf-8").splitlines() if " | " in l and l[0] != "#"} if book.exists() else {}

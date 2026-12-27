@@ -33,9 +33,10 @@ Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et
 ## Utilisation
 
 1. L'icône « D » apparaît près de l'horloge, éventuellement sous la flèche `^`.
-2. Au départ, **aucune application n'est mesurée**. Utilise tes applications : Déclic te proposera de les mesurer. Pour ne pas attendre, va dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
-3. Le détail par touche, qui remplit le clavier coloré et les progrès, est activé d'office. Décoche **Avec le détail par touche** dans le même menu, ou coupe-le dans les réglages, pour ne garder que la vitesse. Les navigateurs et les terminaux n'ont jamais ce détail.
-4. La mesure démarre et s'arrête seule. **Clic gauche** sur l'icône : l'écran « Aujourd'hui ».
+2. Au premier lancement, un accueil en trois étapes explique ce qui est gardé, puis liste tes applications ouvertes : allume celles où tu veux mesurer ta frappe. Au départ, **aucune n'est mesurée**. Cette liste n'est lue qu'en mémoire ; seules celles que tu allumes sont enregistrées.
+3. Ensuite, utilise tes applications : Déclic te proposera de mesurer les autres. Pour ne pas attendre, va dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
+4. Le détail par touche, qui remplit le clavier coloré et les progrès, est activé d'office. Décoche **Avec le détail par touche** dans le même menu, ou coupe-le dans les réglages, pour ne garder que la vitesse. Les navigateurs et les terminaux n'ont jamais ce détail.
+5. La mesure démarre et s'arrête seule. **Clic gauche** sur l'icône : l'écran « Aujourd'hui ».
 
 ## L'écran « Aujourd'hui »
 
@@ -174,6 +175,8 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\mots.py` vérifie l'accord, la page « Tes mots » et l'effacement. Avec `--clavier`, il tape des mots dans une fenêtre de VSCodium et vérifie que seuls les mots permis arrivent sur le disque.
 
+`tests\reel\accueil.py` vérifie l'accueil du premier lancement, sans prendre le clavier.
+
 `tests\reel\widget.py` vérifie la fenêtre du widget (déplacement, focus, position), sans simuler de touches.
 
 La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
@@ -189,6 +192,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/stats.rs`, `src/store.rs` | Totaux et journal |
 | `src/day.rs`, `src/history.rs` | Contenu d'une journée et de l'historique |
 | `src/screen.rs` | Dessin de l'écran et navigation |
+| `src/welcome.rs` | Accueil du premier lancement |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
 | `src/pace.rs` | Mots difficiles d'un exercice : temps attendu et temps réel |

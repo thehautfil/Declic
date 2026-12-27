@@ -13,7 +13,7 @@ import win32con, win32gui, win32process, win32ui
 from PIL import Image
 
 exe, tmp = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve() / "exercice"
-shutil.rmtree(tmp, ignore_errors=True); data = tmp / "donnees"; data.mkdir(parents=True)
+shutil.rmtree(tmp, ignore_errors=True); data = tmp / "donnees"; data.mkdir(parents=True); (data / "applications.txt").write_text("", "utf-8")
 user = ctypes.windll.user32; user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)); failed = []
 
 def check(label, ok, detail=""):

@@ -5,6 +5,8 @@
 mod settings;
 #[path = "training.rs"]
 mod training;
+#[path = "welcome.rs"]
+mod welcome;
 #[path = "wordbook.rs"]
 mod wordbook;
 
@@ -72,6 +74,8 @@ enum Page {
     /// Mots difficiles, et l'accord demandé avant de les repérer.
     Words,
     Consent,
+    /// Accueil du premier lancement : étape 1, 2 ou 3.
+    Welcome(u8),
 }
 
 /// Ce qui réagit à la souris.
@@ -85,6 +89,9 @@ enum Spot {
     NextGoal,
     /// Langue des textes d'exercice.
     Speak(Lang),
+    /// Accueil : allumer une application, puis garder les choix.
+    App(usize),
+    KeepApps,
     Act(settings::Act),
 }
 
@@ -121,6 +128,7 @@ struct Screen {
     training: training::Training,
     settings: settings::Settings,
     words: wordbook::Wordbook,
+    welcome: welcome::Welcome,
     /// Pages voisines, pour les flèches.
     around: [Option<Page>; 2],
     /// Zones actives, en coordonnées de la maquette.
@@ -367,6 +375,12 @@ impl Screen {
                 self.date = if self.page == Page::Words { "Tes mots difficiles" } else { "Réglages" }.into();
                 return self.load_words();
             }
+            Page::Welcome(step) => {
+                self.error = None;
+                self.around = [None; 2];
+                self.date = format!("Bienvenue, étape {step} sur 3");
+                return self.load_welcome();
+            }
             Page::Day(d) if d < today => d,
             _ => {
                 self.page = Page::Today;
@@ -447,6 +461,8 @@ impl Screen {
             Some(Spot::Start(drill)) => self.start(drill),
             Some(Spot::NextGoal) => self.next_goal(),
             Some(Spot::Speak(lang)) => self.speak(lang),
+            Some(Spot::App(i)) => self.choose_app(i),
+            Some(Spot::KeepApps) => self.keep_apps(),
             Some(Spot::Act(act)) => self.act(act),
             Some(Spot::Key(_)) | None => {}
         }
@@ -488,6 +504,9 @@ impl Screen {
             return training::draw_session(&mut p, &self.training, &self.labels);
         }
         let wide = p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
+        if let Page::Welcome(step) = self.page {
+            return welcome::draw(&mut p, step, &self.welcome, self.hover, &mut self.spots, &self.labels);
+        }
         let training = matches!(self.page, Page::Train | Page::Result | Page::Settings | Page::Words | Page::Consent);
         for (i, name) in ["‹", "›"].into_iter().enumerate().filter(|_| !training) {
             let r = rect(51.0 + wide + 16.0 + i as f32 * 34.0, 34.0, 28.0, 26.0);
@@ -950,6 +969,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                     }
                     Page::Train | Page::Result | Page::Settings | Page::Words => s.go(Page::Today),
                     Page::Consent => s.go(Page::Settings),
+                    Page::Welcome(step @ 2..) => s.go(Page::Welcome(step - 1)),
                     _ => return false,
                 }
                 true
@@ -991,7 +1011,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
             error: None, date: String::new(), labels, spots: vec![], hover: None,
-            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), around: [None; 2],
+            page: if welcome::needed(folder) { Page::Welcome(1) } else { Page::Today }, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), welcome: Default::default(), around: [None; 2],
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));
