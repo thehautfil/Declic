@@ -1,8 +1,8 @@
 //! La page Réglages : applications mesurées ou refusées, options de Déclic, dossier des données.
 
-use super::{Align::*, BLANK, EDGE, INK, LEVELS, Pen, RULE, SOFT, Screen, Spot, rect};
+use super::{Align::*, BLANK, EDGE, INK, LEVELS, Page, Pen, RULE, SOFT, Screen, Spot, rect};
 use crate::system;
-use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}};
+use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}, words::Book};
 use windows::{Win32::{Foundation::*, Graphics::Direct2D::Common::*, UI::WindowsAndMessaging::*}, core::Result};
 
 /// Lignes par page de chaque liste.
@@ -21,6 +21,10 @@ pub enum Act {
     Startup,
     Pause,
     Folder,
+    /// Mots difficiles : demander l'accord ou arrêter, accepter, effacer.
+    Words,
+    AgreeWords,
+    EraseWords,
 }
 
 #[derive(Default)]
@@ -52,6 +56,7 @@ impl Screen {
     pub fn load_settings(&mut self) {
         // Les zones dessinées parlent de l'ancienne liste : un clic avant le prochain dessin se tromperait de ligne.
         self.spots.clear();
+        self.load_words();
         let (approved, offers) = propose::load(&self.folder);
         let s = &mut self.settings;
         s.apps = approved.0.keys().map(|exe| (exe.clone(), policy::judge_window(Some(exe), "", false, false, &approved))).collect();
@@ -68,6 +73,26 @@ impl Screen {
 
     pub fn act(&mut self, act: Act) {
         self.settings.error = None;
+        match act {
+            // Arrêter est immédiat ; allumer passe par l'accord.
+            Act::Words if self.words.book.on => {
+                self.edit_words(false, false);
+                return self.load_settings();
+            }
+            Act::Words => return self.go(Page::Consent),
+            Act::AgreeWords => {
+                self.edit_words(true, false);
+                return self.go(if self.words.book.on { Page::Words } else { Page::Consent });
+            }
+            Act::EraseWords => {
+                if std::mem::replace(&mut self.words.sure, true) {
+                    let on = self.words.book.on;
+                    self.edit_words(on, true);
+                }
+                return;
+            }
+            _ => {}
+        }
         let folder = self.folder.clone();
         let target = match act {
             Act::Detail(i) | Act::Remove(i) => self.settings.apps.get(i).map(|a| a.0.clone()),
@@ -109,6 +134,7 @@ impl Screen {
                 }
             },
             Act::Folder => crate::open_folder(HWND::default(), &folder),
+            Act::Words | Act::AgreeWords | Act::EraseWords => {}
         }
         self.load_settings();
     }
@@ -124,7 +150,7 @@ fn switch(p: &Pen, x: f32, y: f32, on: bool, active: bool, lit: bool) {
     p.dot(D2D_POINT_2F { x: x + if on { 33.0 } else { 13.0 }, y: y + 13.0 }, 10.0, if active { LEVELS[0].0 } else { RULE });
 }
 
-pub fn draw(p: &mut Pen, s: &Settings, hover: Option<Spot>, spots: &mut Vec<(D2D_RECT_F, Spot)>) -> Result<()> {
+pub fn draw(p: &mut Pen, s: &Settings, book: &Book, hover: Option<Spot>, spots: &mut Vec<(D2D_RECT_F, Spot)>) -> Result<()> {
     let on = |a: Act| hover == Some(Spot::Act(a));
     let measured = s.apps.iter().filter(|a| a.1.is_ok()).count();
     let title = match measured {
@@ -211,26 +237,27 @@ pub fn draw(p: &mut Pen, s: &Settings, hover: Option<Spot>, spots: &mut Vec<(D2D
     for (i, (act, name, help, state)) in [
         (Act::Widget, "Vitesse en direct", running("La petite touche au-dessus des fenêtres."), s.running.map(|r| r.1)),
         (Act::Offer, "Proposer de nouvelles applications", "Une question par jour au plus, jamais pour un jeu.".into(), Some(s.offers)),
+        (Act::Words, "Repérer mes mots difficiles", if book.on || book.words.is_empty() { "Des mots courants, vus 3 fois dans la journée." } else { "Arrêté. Clique pour reprendre, ou effacer tes mots." }.into(), Some(book.on)),
         (Act::Startup, "Démarrer avec Windows", if s.startup.is_some() { "Déclic se lance à l’ouverture de session." } else { "Lance d’abord installer.ps1." }.into(), s.startup),
         (Act::Pause, "Mettre en pause", running("Plus rien n’est mesuré, jusqu’à la reprise."), s.running.map(|r| r.0)),
     ].into_iter().enumerate() {
-        let y = 208.0 + i as f32 * 75.0;
+        let y = 208.0 + i as f32 * 70.0;
         p.rule(770.0, y, 459.0);
-        p.text(name, 770.0, y + 13.0, 390.0, 17.0, true, Left, INK)?;
-        p.text(&help, 770.0, y + 37.0, 390.0, 15.0, false, Left, SOFT)?;
-        switch(p, 1183.0, y + 24.0, state == Some(true), state.is_some(), on(act));
+        p.text(name, 770.0, y + 11.0, 390.0, 17.0, true, Left, INK)?;
+        p.text(&help, 770.0, y + 35.0, 390.0, 15.0, false, Left, SOFT)?;
+        switch(p, 1183.0, y + 22.0, state == Some(true), state.is_some(), on(act));
         if state.is_some() {
-            spots.push((rect(770.0, y + 4.0, 459.0, 68.0), Spot::Act(act)));
+            spots.push((rect(770.0, y + 3.0, 459.0, 64.0), Spot::Act(act)));
         }
     }
-    p.rule(770.0, 508.0, 459.0);
+    p.rule(770.0, 558.0, 459.0);
 
-    p.text("Tes données", 770.0, 536.0, 300.0, 21.0, true, Left, INK)?;
-    p.text("Elles restent sur ce PC : des totaux, jamais ton texte.", 770.0, 568.0, 459.0, 15.0, false, Left, SOFT)?;
-    let r = rect(770.0, 604.0, 170.0, 34.0);
+    p.text("Tes données", 770.0, 580.0, 300.0, 21.0, true, Left, INK)?;
+    p.text("Elles restent sur ce PC : des totaux, jamais tes phrases.", 770.0, 612.0, 459.0, 15.0, false, Left, SOFT)?;
+    let r = rect(770.0, 644.0, 170.0, 34.0);
     p.button("Ouvrir le dossier", r, false, on(Act::Folder), true)?;
     spots.push((r, Spot::Act(Act::Folder)));
-    p.text(concat!("Version ", env!("CARGO_PKG_VERSION")), 770.0, 656.0, 459.0, 15.0, false, Left, SOFT)?;
+    p.text(concat!("Version ", env!("CARGO_PKG_VERSION")), 770.0, 694.0, 459.0, 15.0, false, Left, SOFT)?;
     Ok(())
 }
 

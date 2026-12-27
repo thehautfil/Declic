@@ -21,6 +21,8 @@ pub struct Key {
     pub day: i64,
     pub vk: u8,
     pub kind: Kind,
+    /// Le curseur a pu bouger juste avant : flèche, raccourci ou clic.
+    pub moved: bool,
 }
 
 /// Au-delà de cette pause, le champ est recontrôlé dès la première touche.
@@ -145,7 +147,7 @@ mod tests {
     use Verdict::*;
 
     fn k(t: u64) -> Key {
-        Key { t, minute: 0, day: 1, vk: 65, kind: Kind::Char }
+        Key { t, minute: 0, day: 1, vk: 65, kind: Kind::Char, moved: false }
     }
 
     #[test]

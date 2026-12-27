@@ -29,6 +29,7 @@ use declic::{
     propose::{self, Offers, Tally},
     stats::{Totals, wpm},
     store,
+    words::{Book, Watch},
 };
 
 const SCREEN_ARG: &str = "--ecran";
@@ -37,7 +38,7 @@ const MSG_TRAY: u32 = WM_APP + 1;
 const MSG_FIELD: u32 = WM_APP + 2;
 /// L'écran demande les derniers chiffres.
 const MSG_FLUSH: u32 = WM_APP + 3;
-/// L'écran a changé les listes d'applications.
+/// L'écran a changé les listes d'applications ou l'option des mots. Paramètre 1 : oublier les mots en mémoire.
 const MSG_LISTS: u32 = WM_APP + 4;
 /// L'écran demande l'état, ou change la pause ou le widget. Rien d'autre ne se commande par message.
 const MSG_STATE: u32 = WM_APP + 5;
@@ -61,6 +62,10 @@ const IDLE_MS: u32 = 2500;
 const LIVE_MS: u32 = 500;
 /// Windows omet parfois de signaler un changement de fenêtre : filet de sécurité.
 const WATCH_MS: u32 = 2000;
+/// Relecture des temps habituels, pour les mots difficiles.
+const HABIT_MS: u64 = 10 * 60_000;
+/// Jours de frappe qui font l'habitude.
+const HABIT_DAYS: i64 = 60;
 const VK_TAB_CODE: u16 = 0x09;
 
 const CMD_APPROVE: usize = 1;
@@ -101,6 +106,13 @@ struct App {
     gate: Gate,
     totals: Totals,
     live: Live,
+    /// Mots difficiles : absent tant que l'option est éteinte.
+    words: Option<Watch>,
+    /// Disposition du clavier connue du suivi des mots, et dernière lecture des temps habituels.
+    keyboard: HKL,
+    habit_at: u64,
+    /// Le curseur a pu bouger depuis la dernière touche écrite.
+    moved: bool,
     /// Dernier chiffre donné au widget.
     shown_at: u64,
     down: [bool; 256],
@@ -130,10 +142,45 @@ impl App {
     fn reload(&mut self) {
         // Fichier absent ou illisible : aucune application autorisée.
         (self.approved, self.offers) = propose::load(&self.folder);
+        match (Book::load(&self.folder).on, self.words.is_some()) {
+            (true, false) => self.words = Some(self.watch()),
+            (false, true) => self.words = None,
+            _ => {}
+        }
         // Déjà réglé ailleurs, dans l'écran ou le menu : la carte n'a plus de question.
         if self.asking.as_ref().is_some_and(|e| self.approved.0.contains_key(e) || self.offers.refused.contains(e)) {
             self.asking = None;
             card::close();
+        }
+    }
+
+    fn watch(&mut self) -> Watch {
+        self.habit_at = self.now();
+        let mut w = Watch::new(&screen::layout(self.keyboard));
+        w.set_habit(store::habit(&self.journal(), local_day() - HABIT_DAYS).unwrap_or_default());
+        w
+    }
+
+    /// Écrit les mots vus assez souvent, si l'option est toujours allumée.
+    fn save_words(&mut self) {
+        let Some(w) = &mut self.words else { return };
+        let ready = w.take();
+        if !ready.is_empty() {
+            let mut book = Book::load(&self.folder);
+            if !book.on {
+                self.words = None;
+                return;
+            }
+            book.merge(&ready);
+            if book.save(&self.folder).is_err() {
+                w.restore(ready);
+            }
+        }
+        if self.clock.elapsed().as_millis() as u64 - self.habit_at > HABIT_MS {
+            self.habit_at = self.now();
+            if let (Ok(h), Some(w)) = (store::habit(&self.journal(), local_day() - HABIT_DAYS), &mut self.words) {
+                w.set_habit(h);
+            }
         }
     }
 
@@ -177,7 +224,7 @@ impl App {
             return;
         }
         self.reload();
-        let detail = if policy::forced_counts(&exe) { "Vitesse seulement, jamais ton texte." } else { "Vitesse et touches lentes, jamais ton texte." };
+        let detail = if policy::forced_counts(&exe) { "Vitesse seulement, jamais ton texte." } else { "Vitesse et touches lentes, jamais tes phrases." };
         if card::open(front, &app_name(&exe), detail).is_ok() {
             self.asking = Some(exe);
         }
@@ -223,6 +270,13 @@ impl App {
             card::close();
         }
         let (Ok(mode), Some(path)) = (verdict, path) else { return self.disarm() };
+        let keyboard = unsafe { GetKeyboardLayout(thread) };
+        if keyboard != self.keyboard {
+            self.keyboard = keyboard;
+            if let Some(w) = &mut self.words {
+                w.set_layout(&screen::layout(keyboard));
+            }
+        }
         let exe = policy::exe_name(&path);
         if let Some(a) = &mut self.armed {
             if a.window == front.0 as isize && a.exe == exe {
@@ -284,11 +338,19 @@ impl App {
         }
     }
 
+    /// Des touches ont été oubliées : ne rien relier par-dessus le trou.
+    fn break_chain(&mut self) {
+        self.totals.break_chain();
+        self.live.break_chain();
+        if let Some(w) = &mut self.words {
+            w.lose();
+        }
+    }
+
     /// Oublie les touches non confirmées.
     fn forget(&mut self) {
         self.gate.reset();
-        self.totals.break_chain();
-        self.live.break_chain();
+        self.break_chain();
         unsafe {
             let _ = KillTimer(self.window, TIMER_CHECK);
         }
@@ -315,17 +377,24 @@ impl App {
         if self.armed.as_ref().is_none_or(|a| a.window != front) {
             return self.look();
         }
+        // Un clic depuis la dernière touche, une flèche ou un raccourci : le curseur a pu changer de mot.
+        let modifier = matches!(vk, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5);
+        self.moved |= unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } & 1 != 0;
         let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
         let altgr = held(VK_RMENU) && held(VK_CONTROL);
         if held(VK_LWIN) || held(VK_RWIN) || (!altgr && (held(VK_CONTROL) || held(VK_MENU))) {
+            self.moved |= !modifier;
             return;
         }
         if vk == VK_TAB_CODE {
             return self.forget();
         }
-        let Some(kind) = classify(vk) else { return };
+        let Some(kind) = classify(vk) else {
+            self.moved |= !modifier;
+            return;
+        };
         let was_empty = !self.gate.has_pending();
-        let key = Key { t: self.now(), minute: utc_minute(), day: local_day(), vk: vk as u8, kind };
+        let key = Key { t: self.now(), minute: utc_minute(), day: local_day(), vk: vk as u8, kind, moved: std::mem::take(&mut self.moved) };
         if self.gate.key(key) {
             self.check();
         }
@@ -337,14 +406,14 @@ impl App {
     fn answered(&mut self, a: field::Answer) {
         match self.gate.checked(a.generation, a.asked, a.verdict, a.id) {
             Outcome::Nothing => {}
-            Outcome::Dropped => {
-                self.totals.break_chain();
-                self.live.break_chain();
-            }
+            Outcome::Dropped => self.break_chain(),
             Outcome::Commit(mut batch) => {
                 if let Some(app) = &self.armed {
                     self.totals.add(&app.exe, app.mode, &batch);
                     self.live.add(&batch);
+                    if let (Mode::Full, Some(w)) = (app.mode, &mut self.words) {
+                        w.add(&batch);
+                    }
                     self.schedule_save();
                     self.show_speed();
                 }
@@ -381,6 +450,7 @@ impl App {
             self.totals.restore(t);
             self.schedule_save();
         } else {
+            self.save_words();
             notify_screen();
         }
     }
@@ -634,6 +704,9 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         MSG_LISTS => {
             with_app(|a| {
+                if w.0 == 1 {
+                    a.words = None;
+                }
                 a.reload();
                 a.look();
             });
@@ -750,7 +823,7 @@ fn main() -> windows::core::Result<()> {
 
         let mut app = App {
             window, folder, approved: Approved::default(), offers: Offers::default(), tally: Tally::default(), candidate: None, counted: 0, asking: None, paused: false, armed: None, front: 0, seen: None,
-            gate: Gate::default(), totals: Totals::default(), live: Live::default(), shown_at: 0, down: [false; 256], checks,
+            gate: Gate::default(), totals: Totals::default(), live: Live::default(), words: None, keyboard: HKL::default(), habit_at: 0, moved: false, shown_at: 0, down: [false; 256], checks,
             clock: Instant::now(), save_timer: false, save_error: None, icons: [icon(false), icon(true)],
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };

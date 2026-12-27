@@ -5,6 +5,10 @@
 mod settings;
 #[path = "training.rs"]
 mod training;
+#[path = "wordbook.rs"]
+mod wordbook;
+
+pub use training::layout;
 
 use std::{cell::RefCell, collections::HashMap, ffi::c_void, path::{Path, PathBuf}};
 use windows::{
@@ -65,6 +69,9 @@ enum Page {
     Drill,
     Result,
     Settings,
+    /// Mots difficiles, et l'accord demandé avant de les repérer.
+    Words,
+    Consent,
 }
 
 /// Ce qui réagit à la souris.
@@ -111,6 +118,7 @@ struct Screen {
     history: history::View,
     training: training::Training,
     settings: settings::Settings,
+    words: wordbook::Wordbook,
     /// Pages voisines, pour les flèches.
     around: [Option<Page>; 2],
     /// Zones actives, en coordonnées de la maquette.
@@ -351,6 +359,12 @@ impl Screen {
                 self.date = "Réglages".into();
                 return self.load_settings();
             }
+            Page::Words | Page::Consent => {
+                self.error = None;
+                self.around = [None; 2];
+                self.date = if self.page == Page::Words { "Tes mots difficiles" } else { "Réglages" }.into();
+                return self.load_words();
+            }
             Page::Day(d) if d < today => d,
             _ => {
                 self.page = Page::Today;
@@ -377,6 +391,7 @@ impl Screen {
             past.then(|| self.raw.later.map_or(Page::Today, |m| go(local_day(m)))),
         ];
         if !past {
+            self.load_words();
             self.load_training();
         }
     }
@@ -409,6 +424,7 @@ impl Screen {
         if page != self.page {
             self.page = page;
             self.hover = None;
+            self.words.sure = false;
             self.load();
         }
     }
@@ -469,7 +485,7 @@ impl Screen {
             return training::draw_session(&mut p, &self.training, &self.labels);
         }
         let wide = p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
-        let training = matches!(self.page, Page::Train | Page::Result | Page::Settings);
+        let training = matches!(self.page, Page::Train | Page::Result | Page::Settings | Page::Words | Page::Consent);
         for (i, name) in ["‹", "›"].into_iter().enumerate().filter(|_| !training) {
             let r = rect(51.0 + wide + 16.0 + i as f32 * 34.0, 34.0, 28.0, 26.0);
             let to = self.around[i].map(Spot::Go);
@@ -490,9 +506,10 @@ impl Screen {
             ("30 jours", 80.0, Page::History { year: false, end: None }, shown == Some(false)),
             ("Historique", 100.0, Page::History { year: false, end: None }, false),
             ("S’entraîner", 104.0, Page::Train, false),
+            ("Tes mots", 90.0, Page::Words, false),
         ] {
             // Le jour même, un seul bouton ; dans l'historique, le choix de la période.
-            if match name { "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some() || training, "S’entraîner" => self.page != Page::Today, _ => shown.is_none() } {
+            if match name { "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some() || training, "S’entraîner" => !matches!(self.page, Page::Today | Page::Words), "Tes mots" => self.page != Page::Today || !self.words.book.on, _ => shown.is_none() } {
                 continue;
             }
             left -= w;
@@ -509,7 +526,9 @@ impl Screen {
         }
         match self.page {
             Page::Train => return training::draw_choice(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
-            Page::Settings => return settings::draw(&mut p, &self.settings, self.hover, &mut self.spots),
+            Page::Settings => return settings::draw(&mut p, &self.settings, &self.words.book, self.hover, &mut self.spots),
+            Page::Words => return wordbook::draw(&mut p, &self.words, self.hover, &mut self.spots),
+            Page::Consent => return wordbook::draw_consent(&mut p, &self.words, self.hover, &mut self.spots),
             Page::Result => return training::draw_result(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
             _ => {}
         }
@@ -903,7 +922,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         // La minuterie sert au changement de jour ; pendant la frappe, la mesure prévient.
         WM_TIMER | MSG_REFRESH => {
             // En direct, seules la page du jour et les réglages changent.
-            if !unsafe { IsIconic(h) }.as_bool() && (m == WM_TIMER || with(|s| matches!(s.page, Page::Today | Page::Settings)) == Some(true)) {
+            if !unsafe { IsIconic(h) }.as_bool() && (m == WM_TIMER || with(|s| matches!(s.page, Page::Today | Page::Settings | Page::Words)) == Some(true)) {
                 with(Screen::load);
                 redraw();
             }
@@ -926,7 +945,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         s.stop();
                         s.load();
                     }
-                    Page::Train | Page::Result | Page::Settings => s.go(Page::Today),
+                    Page::Train | Page::Result | Page::Settings | Page::Words => s.go(Page::Today),
+                    Page::Consent => s.go(Page::Settings),
                     _ => return false,
                 }
                 true
@@ -968,7 +988,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
             error: None, date: String::new(), labels, spots: vec![], hover: None,
-            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), around: [None; 2],
+            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), around: [None; 2],
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));

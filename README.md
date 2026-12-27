@@ -4,7 +4,7 @@ Journal de frappe automatique pour Windows : combien tu écris, à quelle vitess
 
 ![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
 
-Un seul programme d'environ 850 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
+Un seul programme d'moins de 1 Mo, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais tes phrases, et aucun mot sauf si tu allumes [une option](#tes-mots-difficiles) limitée à des mots courants.
 
 ## Installation
 
@@ -78,6 +78,19 @@ Le bouton **S'entraîner** propose trois exercices de 3 minutes. Le temps s'arr�
 - Le passage d'un mot au suivant n'est mesuré que pendant les exercices.
 - Les textes sont en français et s'adaptent à la disposition choisie dans Windows (AZERTY, QWERTY, QWERTZ...) : ce qu'elle ne permet pas de taper est écarté. Sur un QWERTY américain ou britannique sans accents, il reste environ trois mots sur quatre, et 8 citations sur 38.
 
+## Tes mots difficiles
+
+![La page « Tes mots », avec des données d'exemple](assets/tes-mots.png)
+
+Roue des réglages → **Repérer mes mots difficiles**. L'option est **éteinte par défaut**. Une fois allumée, le bouton **Tes mots** montre les mots courants que tu écris nettement plus lentement que tes doigts ne l'expliquent, ou que tu corriges souvent, avec la lettre où tu bloques et ce que ces mots ont en commun.
+
+- **Une liste fixe** d'environ 1 600 mots courants et neutres ([la voici](assets/mots-neutres.txt)). Santé, argent, religion, politique, famille : ces mots n'y sont pas. Tout autre mot est oublié aussitôt, jamais écrit ni compté.
+- **À partir de 3 fois dans la même journée.** Un mot tapé une ou deux fois dans la journée n'est jamais écrit sur le disque.
+- **Des totaux seulement** : combien de fois, en combien de temps, où ça bloque, corrigé ou non. Ni date, ni application, ni ordre.
+- **Seulement où le détail par touche est allumé** : jamais dans un navigateur ni un terminal.
+- Tout est dans `mots.txt`, que tu peux lire. **Effacer les mots**, sur la page, le vide. Couper l'option arrête tout de suite, et garde les totaux jusqu'à ce que tu les effaces.
+- Un mot n'est jugé que si Déclic connaît déjà ton temps habituel pour ses enchaînements de lettres : compte quelques jours. Un mot interrompu par une flèche, un raccourci ou une pause de plus de 2 s ne compte pas ; un clic non plus, sauf si Windows ne le signale pas à Déclic.
+
 ## L'historique
 
 ![L'historique sur 30 jours, avec des données d'exemple](assets/historique.png)
@@ -93,7 +106,7 @@ Le bouton **Historique** montre ta vitesse jour par jour sur 30 jours, ou semain
 
 ![La page Réglages, avec des données d'exemple](assets/reglages.png)
 
-La roue, en haut à droite de l'écran « Aujourd'hui », ouvre les réglages : les applications mesurées, celles que tu as refusées, la vitesse en direct, le démarrage avec Windows, la pause et le dossier des données. Une application retirée passe dans les refusées et n'est plus écoutée aussitôt.
+La roue, en haut à droite de l'écran « Aujourd'hui », ouvre les réglages : les applications mesurées, celles que tu as refusées, la vitesse en direct, les mots difficiles, le démarrage avec Windows, la pause et le dossier des données. Une application retirée passe dans les refusées et n'est plus écoutée aussitôt.
 
 ### « Mesurer dans… ? »
 
@@ -113,6 +126,7 @@ Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : roue des 
 - `journal.db` : tes totaux (SQLite). Si son format change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`, puis `journal.ancien-2.db`).
 - `applications.txt` : les applications autorisées, modifiable à la main.
 - `propositions.txt` : les applications refusées, et celles déjà proposées sans réponse.
+- `mots.txt` : l'option des mots difficiles et ses totaux. Le supprimer éteint l'option.
 - `widget.txt` : la place de la vitesse en direct.
 
 ## Ce qui est protégé
@@ -122,7 +136,7 @@ Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : roue des 
 - **Champs de mot de passe** : contrôlés avant et après la frappe. Dans le doute, rien n'est compté. Un mot de passe affiché en clair reste refusé.
 - **Touches simulées** (saisie automatique de Bitwarden, Espanso) : ignorées.
 - **Navigateurs et terminaux** : vitesse et volume seulement, jamais le détail par touche.
-- **Sur le disque** : des totaux par minute, par touche et par paire de touches, jamais le texte. Les exercices gardent leurs propres totaux, et Déclic ne mesure jamais sa propre fenêtre. Le détail par touche et par paire est daté du jour, sans l'heure. Une paire tapée moins de 10 fois dans la journée (ou depuis le lancement, s'il est plus récent) n'est pas écrite.
+- **Sur le disque** : des totaux par minute, par touche et par paire de touches, jamais tes phrases. Si tu allumes l'option, des totaux sur des [mots courants d'une liste fixe](#tes-mots-difficiles) s'y ajoutent. Les exercices gardent leurs propres totaux, et Déclic ne mesure jamais sa propre fenêtre. Le détail par touche et par paire est daté du jour, sans l'heure. Une paire tapée moins de 10 fois dans la journée (ou depuis le lancement, s'il est plus récent) n'est pas écrite.
 
 ## Limites connues
 
@@ -156,6 +170,8 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\reglages.py` vérifie les réglages et la carte. Il ouvre quelques fenêtres pendant une minute, sans simuler de touches, et s'arrête si une autre passe devant.
 
+`tests\reel\mots.py` vérifie l'accord, la page « Tes mots » et l'effacement. Avec `--clavier`, il tape des mots dans une fenêtre de VSCodium et vérifie que seuls les mots permis arrivent sur le disque.
+
 `tests\reel\widget.py` vérifie la fenêtre du widget (déplacement, focus, position), sans simuler de touches.
 
 La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
@@ -173,7 +189,9 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/screen.rs` | Dessin de l'écran et navigation |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
-| `src/pace.rs` | Mots difficiles : temps attendu et temps réel |
+| `src/pace.rs` | Mots difficiles d'un exercice : temps attendu et temps réel |
+| `src/words.rs`, `src/wordbook.rs` | Mots difficiles de tous les jours : suivi et totaux, puis page et accord |
+| `assets/mots-neutres.txt` | Les seuls mots que cette option peut retenir |
 | `assets/mots.txt`, `assets/citations.txt` | Textes des exercices |
 | `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |
 | `src/main.rs` | Écoute du clavier, icône et menu |

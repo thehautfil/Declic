@@ -1,7 +1,7 @@
 //! Journal sur disque, avec le SQLite fourni par Windows (`winsqlite3.dll`).
 //! La base n'est ouverte que le temps d'une écriture ou d'une lecture.
 
-use crate::{day::{Range, Raw, Sum}, exercise::{self, Goal, Record, Spot, Tallies, Tally}, history::{self, Detail}, stats::Totals};
+use crate::{day::{Range, Raw, Sum}, exercise::{self, Goal, Record, Spot, Tallies, Tally}, history::{self, Detail}, stats::Totals, words::Habit};
 use std::{collections::HashMap, ffi::{CStr, CString, c_char, c_int, c_void}, path::{Path, PathBuf}, ptr, sync::OnceLock};
 use windows::{Win32::System::LibraryLoader::*, core::{PCSTR, w}};
 
@@ -289,6 +289,17 @@ fn write(db: &Db, t: &Totals) -> Result<(), String> {
         s.run(None, &[(1, *day), (2, *a as i64), (3, *b as i64), (4, v.count as i64), (5, v.total_ms as i64)])?;
     }
     Ok(())
+}
+
+/// Temps moyen de chaque enchaînement depuis le jour donné, dans la frappe de tous les jours.
+pub fn habit(path: &Path, day: i64) -> Result<Habit, String> {
+    let mut out = Habit::new();
+    if path.exists() {
+        Db::open(path)?.each("SELECT first, second, sum(count), sum(total_ms) FROM pair_days WHERE day>=?1 OR day=0 GROUP BY 1, 2", &[day], |r| {
+            out.insert((r.int(0) as u8, r.int(1) as u8), r.int(3) as f64 / r.int(2).max(1) as f64);
+        })?;
+    }
+    Ok(out)
 }
 
 /// Touches, mots et temps d'écriture depuis la minute donnée.

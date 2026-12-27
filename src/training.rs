@@ -44,7 +44,7 @@ fn now() -> u64 {
 }
 
 /// Touches de chaque caractère des textes, selon la disposition du clavier.
-fn layout(keyboard: HKL) -> Layout {
+pub fn layout(keyboard: HKL) -> Layout {
     let scan = |c: char| unsafe {
         let n = VkKeyScanExW(c as u16, keyboard);
         // Avec Ctrl ou Alt (AltGr) : un raccourci de certaines dispositions, pas le geste habituel.
@@ -212,7 +212,7 @@ impl Pen<'_> {
     }
 
     /// Grande touche d'action.
-    fn action(&mut self, s: &str, r: D2D_RECT_F, main: bool, lit: bool) -> Result<()> {
+    pub fn action(&mut self, s: &str, r: D2D_RECT_F, main: bool, lit: bool) -> Result<()> {
         self.boxed(D2D_RECT_F { top: r.top + 4.0, bottom: r.bottom + 4.0, ..r }, 8.0, if lit && !main { INK } else { EDGE });
         self.boxed(r, 8.0, if !main { LEVELS[0].0 } else if lit { SOFT } else { INK });
         self.cap(s, r, 18.0, true, if main { LEVELS[0].0 } else { INK })

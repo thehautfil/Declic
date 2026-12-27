@@ -671,7 +671,7 @@ mod tests {
             now += [120, 90, 800, 2500, 150][i % 5];
             s.char(now, c);
             let kind = if c == ' ' { Kind::Space } else { Kind::Char };
-            t.add("a", Mode::Full, &[Key { t: now, minute: 0, day: 1, vk: if c == ' ' { 32 } else { c.to_ascii_uppercase() as u8 }, kind }]);
+            t.add("a", Mode::Full, &[Key { t: now, minute: 0, day: 1, vk: if c == ' ' { 32 } else { c.to_ascii_uppercase() as u8 }, kind, moved: false }]);
         }
         let r = s.record();
         assert_eq!(r.ms, t.minutes.values().next().unwrap().active_ms);

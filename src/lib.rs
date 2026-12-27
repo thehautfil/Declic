@@ -8,3 +8,4 @@ pub mod policy;
 pub mod propose;
 pub mod stats;
 pub mod store;
+pub mod words;

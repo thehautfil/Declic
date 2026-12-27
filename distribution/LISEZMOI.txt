@@ -34,7 +34,9 @@ Clic gauche : ton écran du jour.
 TES DONNÉES
 
 Déclic lit les touches seulement dans les applications que tu autorises.
-Il n'enregistre que des totaux, jamais le texte que tu tapes.
+Il n'enregistre que des totaux, jamais tes phrases.
+Une option, éteinte au départ, repère tes mots difficiles parmi une liste fixe
+de mots courants. Tout autre mot est oublié aussitôt.
 Tout reste sur ton PC, dans %LOCALAPPDATA%\Declic. Déclic n'envoie rien.
 Les gestionnaires de mots de passe et les jeux connus sont toujours refusés, et
 les champs de mot de passe ne sont pas comptés. Dans un terminal, un mot de passe

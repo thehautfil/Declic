@@ -149,6 +149,7 @@ mod tests {
         s.chars().enumerate().map(|(i, c)| Key {
             t: start + i as u64 * step,
             minute: 7,
+            moved: false,
             day: 1,
             vk: match c { '<' => 8, c => c.to_ascii_uppercase() as u8 },
             kind: match c { ' ' => Kind::Space, '\n' => Kind::Enter, '<' => Kind::Backspace, _ => Kind::Char },

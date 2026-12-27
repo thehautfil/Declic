@@ -65,7 +65,7 @@ mod tests {
 
     /// `n` touches espacées de `every` ms.
     fn keys(start: u64, n: u64, every: u64, kind: Kind) -> Vec<Key> {
-        (0..n).map(|i| Key { t: start + i * every, minute: 0, day: 1, vk: 65, kind }).collect()
+        (0..n).map(|i| Key { t: start + i * every, minute: 0, day: 1, vk: 65, kind, moved: false }).collect()
     }
 
     #[test]
