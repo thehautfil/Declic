@@ -1,0 +1,41 @@
+William Shakespeare, Hamlet|To be, or not to be, that is the question: whether 'tis nobler in the mind to suffer the slings and arrows of outrageous fortune.
+William Shakespeare, Macbeth|To-morrow, and to-morrow, and to-morrow, creeps in this petty pace from day to day, to the last syllable of recorded time.
+William Shakespeare, The Tempest|We are such stuff as dreams are made on, and our little life is rounded with a sleep.
+William Shakespeare, As You Like It|All the world's a stage, and all the men and women merely players; they have their exits and their entrances.
+William Shakespeare, Romeo and Juliet|What's in a name? That which we call a rose by any other name would smell as sweet.
+William Shakespeare, Twelfth Night|Some are born great, some achieve greatness, and some have greatness thrust upon 'em.
+William Shakespeare, Julius Caesar|Cowards die many times before their deaths; the valiant never taste of death but once.
+William Shakespeare, Sonnet 18|Shall I compare thee to a summer's day? Thou art more lovely and more temperate.
+Jane Austen, Pride and Prejudice|It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.
+Jane Austen, Northanger Abbey|The person, be it gentleman or lady, who has not pleasure in a good novel, must be intolerably stupid.
+Charles Dickens, A Tale of Two Cities|It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness.
+Charles Dickens, Great Expectations|Take nothing on its looks; take everything on evidence. There's no better rule.
+Charles Dickens, A Christmas Carol|There is nothing in the world so irresistibly contagious as laughter and good-humour.
+Charlotte Brontë, Jane Eyre|I am no bird; and no net ensnares me: I am a free human being with an independent will.
+Emily Brontë, Wuthering Heights|Whatever our souls are made of, his and mine are the same.
+Mary Shelley, Frankenstein|Beware; for I am fearless, and therefore powerful.
+George Eliot, Middlemarch|What do we live for, if it is not to make life less difficult to each other?
+Herman Melville, Moby-Dick|It is not down in any map; true places never are.
+Lewis Carroll, Alice's Adventures in Wonderland|Begin at the beginning, and go on till you come to the end: then stop.
+Lewis Carroll, Through the Looking-Glass|Why, sometimes I've believed as many as six impossible things before breakfast.
+Lewis Carroll, Through the Looking-Glass|Now, here, you see, it takes all the running you can do, to keep in the same place.
+Oscar Wilde, Lady Windermere's Fan|We are all in the gutter, but some of us are looking at the stars.
+Oscar Wilde, The Importance of Being Earnest|The truth is rarely pure and never simple.
+Oscar Wilde, The Picture of Dorian Gray|There is only one thing in the world worse than being talked about, and that is not being talked about.
+Arthur Conan Doyle, The Sign of the Four|When you have eliminated the impossible, whatever remains, however improbable, must be the truth.
+Arthur Conan Doyle, A Scandal in Bohemia|You see, but you do not observe. The distinction is clear.
+Arthur Conan Doyle, The Boscombe Valley Mystery|There is nothing more deceptive than an obvious fact.
+Mark Twain, The Adventures of Tom Sawyer|Work consists of whatever a body is obliged to do, and Play consists of whatever a body is not obliged to do.
+Henry David Thoreau, Walden|I went to the woods because I wished to live deliberately, to front only the essential facts of life.
+Henry David Thoreau, Walden|If a man does not keep pace with his companions, perhaps it is because he hears a different drummer.
+Ralph Waldo Emerson, Self-Reliance|A foolish consistency is the hobgoblin of little minds, adored by little statesmen and philosophers and divines.
+Walt Whitman, Song of Myself|I celebrate myself, and sing myself, and what I assume you shall assume.
+Emily Dickinson|Hope is the thing with feathers that perches in the soul, and sings the tune without the words, and never stops at all.
+Edgar Allan Poe, The Raven|Once upon a midnight dreary, while I pondered, weak and weary, over many a quaint and curious volume of forgotten lore.
+William Blake, Auguries of Innocence|To see a world in a grain of sand and a heaven in a wild flower, hold infinity in the palm of your hand and eternity in an hour.
+John Keats, Endymion|A thing of beauty is a joy for ever: its loveliness increases; it will never pass into nothingness.
+Percy Bysshe Shelley, Ode to the West Wind|O, Wind, if Winter comes, can Spring be far behind?
+Robert Louis Stevenson, Virginibus Puerisque|To travel hopefully is a better thing than to arrive, and the true success is to labour.
+H. G. Wells, The Time Machine|There is no intelligence where there is no change and no need of change.
+Rudyard Kipling, If|If you can keep your head when all about you are losing theirs and blaming it on you.
+Jerome K. Jerome, Three Men in a Boat|I like work: it fascinates me. I can sit and look at it for hours.

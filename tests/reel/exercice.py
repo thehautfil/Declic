@@ -126,6 +126,22 @@ if "--clavier" in sys.argv:
     check("la mesure n'a rien compté", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
     print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
 
+if "--anglais" in sys.argv:
+    words = set(pathlib.Path(__file__).parents[2].joinpath("assets/mots-en.txt").read_text("utf-8").split())
+    lang = lambda: (data / "exercices.txt").read_text("utf-8").strip() if (data / "exercices.txt").exists() else ""
+    p = start(); atexit.register(p.kill); click(1069, 47); check("français au départ", lang() == ""); shot("choix-francais")
+    click(356, 156); check("anglais gardé", lang() == "langue = anglais", lang()); click(151, 481)
+    shown = text().split(" ")[:-1]; check("mots anglais", shown and set(shown) <= words, " ".join(shown)[:60]); shot("mots-anglais")
+    n, _ = write(33); press(win32con.VK_ESCAPE); time.sleep(.6); shot("resultat-anglais")
+    check("gardé à part du français", rows("SELECT kind, missed FROM exercises") == [(11, 0)], rows("SELECT kind, missed, active_ms FROM exercises"))
+    p.kill(); p.wait()
+    # Un objectif sur le « é » : absent des textes anglais.
+    c = sqlite3.connect(data / "journal.db"); c.execute("DELETE FROM goals"); c.execute("INSERT INTO goals(day, exercise, first, second, space, daily, start_ms, target_ms, state) VALUES(1, 0, ?, 0, 0, 0, 260, 230, 0)", (keys("é")[0],)); c.commit(); c.close()
+    p = start(); shot("objectif-anglais"); click(1069, 47); shot("choix-anglais"); click(960, 481)
+    check("langue retrouvée, citation anglaise", text().isascii(), text()); press(win32con.VK_ESCAPE); time.sleep(.3)
+    click(256, 156); check("retour au français", lang() == "langue = français", lang()); shot("choix-retour"); p.kill()
+    print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
+
 if "--mots" in sys.argv:
     # Trois mots sur lesquels on bloque après la troisième lettre, à chaque passage ; un autre est raté à chaque fois.
     p = start(); atexit.register(p.kill); click(1031, 47); click(150, 481); end = time.time() + 75; done = ""; hard, bad, passes = [], None, {}

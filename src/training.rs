@@ -2,11 +2,11 @@
 
 use super::{Align::*, BAR, BLANK, BLANK_INK, EDGE, INK, LEVELS, Page, Pen, SOFT, Screen, Spot, board, rect};
 use declic::{
-    exercise::{self, Drill, LENGTH_MS, Layout, Mark, Quote, Record, Session, Spot as Target, Tallies},
+    exercise::{self, Drill, LENGTH_MS, Lang, Layout, Mark, Quote, Record, Session, Spot as Target, Tallies},
     pace::Hard,
     store,
 };
-use std::collections::HashMap;
+use std::{collections::{HashMap, HashSet}, fs, path::Path};
 use windows::{
     Win32::{Graphics::{Direct2D::Common::*, DirectWrite::*}, System::SystemInformation::GetTickCount, UI::Input::KeyboardAndMouse::*},
     core::{Interface, Result},
@@ -31,12 +31,23 @@ pub struct Training {
     /// Objectif gardé faute d'une autre difficulté nette.
     no_other: bool,
     layout: Layout,
+    /// Langue choisie, et ce que ses mots font travailler.
+    lang: Lang,
+    reach: HashSet<Target>,
     /// Dernière touche enfoncée : heure et code.
     down: (u64, u8),
     /// Dernière touche fausse, pour la montrer dans les mots difficiles.
     slip: bool,
     /// Compte à rebours affiché : sans changement, rien n'est redessiné.
     shown: u64,
+}
+
+const FILE: &str = "exercices.txt";
+
+/// Langue gardée d'une fois à l'autre. Dans le doute, le français.
+fn saved_lang(folder: &Path) -> Lang {
+    let s = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
+    if s.lines().any(|l| l.trim() == "langue = anglais") { Lang::English } else { Lang::French }
 }
 
 fn now() -> u64 {
@@ -78,7 +89,28 @@ pub fn layout(keyboard: HKL) -> Layout {
 }
 
 impl Screen {
+    /// Change la langue des textes.
+    pub fn speak(&mut self, lang: Lang) {
+        let text = if lang == Lang::English { "langue = anglais\n" } else { "langue = français\n" };
+        if let Err(e) = fs::write(self.folder.join(FILE), text) {
+            self.error = Some(format!("Langue non gardée : {e}"));
+        }
+        self.set_lang(lang);
+    }
+
+    fn set_lang(&mut self, lang: Lang) {
+        let t = &mut self.training;
+        if t.layout.is_empty() {
+            t.layout = layout(unsafe { GetKeyboardLayout(0) });
+        }
+        if t.reach.is_empty() || lang != t.lang {
+            t.lang = lang;
+            t.reach = lang.reach(&t.layout);
+        }
+    }
+
     pub fn load_training(&mut self) {
+        self.set_lang(saved_lang(&self.folder));
         let path = self.folder.join("journal.db");
         while let Some((day, r)) = self.training.unsaved.first() {
             if let Err(e) = store::save_exercise(&path, *day, r) {
@@ -97,11 +129,8 @@ impl Screen {
     pub fn start(&mut self, drill: Drill) {
         self.load_training();
         let t = &mut self.training;
-        if t.layout.is_empty() {
-            t.layout = layout(unsafe { GetKeyboardLayout(0) });
-        }
         let needs = exercise::needs(&t.data.daily, &t.data.drills);
-        let mut s = Session::new(drill, &needs, t.layout.clone(), now());
+        let mut s = Session::new(drill, t.lang, &needs, t.layout.clone(), now());
         s.past = t.data.drills.clone();
         t.session = Some(s);
         t.slip = false;
@@ -122,7 +151,7 @@ impl Screen {
             self.training.hard = s.hard();
             #[cfg(feature = "essai")]
             self.training.hard.iter().for_each(|h| eprintln!("difficile {} {h:?}", h.word));
-            let before = self.training.data.last.iter().find(|l| l.0 == r.drill as u8).map(|l| l.1);
+            let before = self.training.data.last.iter().find(|l| l.0 == r.drill.kind(r.lang)).map(|l| l.1);
             self.training.unsaved.push((self.today, r.clone()));
             self.training.result = Some((r, before));
             self.page = Page::Result;
@@ -392,6 +421,15 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
         _ => "Trois minutes, et trois façons de t’entraîner.",
     };
     p.text(title, 51.0, 62.0, 900.0, 42.0, true, Left, INK)?;
+    p.text("Langue des textes", 51.0, 145.0, 170.0, 17.0, false, Left, SOFT)?;
+    for (x, lang, label) in [(211.0, Lang::French, "Français"), (311.0, Lang::English, "Anglais")] {
+        let r = rect(x, 142.0, 90.0, 28.0);
+        p.button(label, r, t.lang == lang, hover == Some(Spot::Speak(lang)), true)?;
+        spots.push((r, Spot::Speak(lang)));
+    }
+    // Seulement ce que les textes de cette langue peuvent travailler : pas de « é » en anglais.
+    let mut needs = needs;
+    needs.retain(|s, _| t.reach.contains(s));
     let list = |pair| exercise::worst(&needs, pair, 3).iter().map(|s| name(s, labels)).collect::<Vec<_>>();
     for (i, (drill, what, aim, none)) in [
         (Drill::Words, "Un mot à la fois, choisi pour tes touches lentes. Un mot raté ou hésitant revient un peu plus loin.", list(false), "Des mots variés, tant que tes touches lentes ne sont pas connues."),
@@ -404,7 +442,7 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
         p.text(what, x, 266.0, 350.0, 17.0, false, Left, SOFT)?;
         let aim = if aim.is_empty() { none.into() } else { capital(&aim.join(", ")) };
         p.text(&aim, x, 366.0, 350.0, 17.0, true, Left, INK)?;
-        if let Some(l) = t.data.last.iter().find(|l| l.0 == drill as u8) {
+        if let Some(l) = t.data.last.iter().find(|l| l.0 == drill.kind(t.lang)) {
             p.text(&format!("La dernière fois : {} mots/min, {}\u{a0}% justes.", l.1, l.2), x, 424.0, 350.0, 15.0, false, Left, SOFT)?;
         }
         start_button(p, "Commencer", rect(x, 458.0, 200.0, 46.0), drill, drill == best, hover, spots)?;
@@ -528,7 +566,8 @@ pub fn draw_goal(p: &mut Pen, t: &Training, x: f32, hover: Option<Spot>, spots: 
         (_, true, false) => format!("Dans ta frappe de tous les jours : {}\u{a0}ms.", d.everyday.mean()),
         _ => "Pas encore assez de détail dans ta frappe de tous les jours pour le confirmer.".into(),
     };
-    let note = if t.no_other { "Aucune autre touche ne te freine nettement pour l’instant.".into() } else if d.reached { format!("Objectif atteint ! {proof}") } else { proof };
+    let away = t.lang == Lang::English && !t.reach.contains(&g.spot) && !d.reached;
+    let note = if away { "Les textes en anglais ne travaillent pas cet objectif : passe en français, ou change-le.".into() } else if t.no_other { "Aucune autre touche ne te freine nettement pour l’instant.".into() } else if d.reached { format!("Objectif atteint ! {proof}") } else { proof };
     p.text(&note, x, y, w, 15.0, d.reached, Left, if d.reached { INK } else { SOFT })?;
     // « Changer » en petit, en haut ; la grande touche sert à avancer.
     if d.reached {

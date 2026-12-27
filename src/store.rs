@@ -449,7 +449,7 @@ pub struct Training {
     pub everyday: Tally,
     /// Frappe de tous les jours avant l'objectif, pour voir si le progrès s'y transmet.
     pub everyday_before: Tally,
-    /// Dernier exercice de chaque sorte : (sorte, vitesse, justesse).
+    /// Dernier exercice de chaque sorte, dans chaque langue : (sorte, vitesse, justesse).
     pub last: Vec<(u8, u64, u64)>,
 }
 
@@ -467,7 +467,7 @@ pub fn save_exercise(path: &Path, day: i64, r: &Record) -> Result<(), String> {
     let db = Db::open(path)?;
     transaction(&db, || {
         db.prepare("INSERT INTO exercises(day, kind, active_ms, chars, missed, typed) VALUES(?1,?2,?3,?4,?5,?6)")?
-            .run(None, &[(1, day), (2, r.drill as i64), (3, r.ms as i64), (4, r.chars as i64), (5, r.missed as i64), (6, r.typed as i64)])?;
+            .run(None, &[(1, day), (2, r.drill.kind(r.lang) as i64), (3, r.ms as i64), (4, r.chars as i64), (5, r.missed as i64), (6, r.typed as i64)])?;
         let id = db.one("SELECT max(id) FROM exercises")?;
         let s = db.prepare("INSERT INTO exercise_spots VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
         for (k, v) in &r.spots {
@@ -759,7 +759,7 @@ mod tests {
 
     fn record(slow: u64, count: u64) -> Record {
         let spots = (b'A'..=b'L').map(|vk| (Spot::key(vk), Tally { count, ms: count * if vk == b'F' { slow } else { 100 }, errors: 1 })).collect();
-        Record { drill: exercise::Drill::Words, ms: 60_000, chars: 300, typed: 300, missed: 12, spots }
+        Record { drill: exercise::Drill::Words, lang: Default::default(), ms: 60_000, chars: 300, typed: 300, missed: 12, spots }
     }
 
     /// Un journal de la version précédente gagne les tables d'exercices sans rien perdre, avec une copie.

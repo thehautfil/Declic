@@ -4,7 +4,7 @@ Journal de frappe automatique pour Windows : combien tu écris, à quelle vitess
 
 ![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
 
-Un seul programme d'moins de 1 Mo, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais tes phrases, et aucun mot sauf si tu allumes [une option](#tes-mots-difficiles) limitée à des mots courants.
+Un seul programme d'environ 1 Mo, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais tes phrases, et aucun mot sauf si tu allumes [une option](#tes-mots-difficiles) limitée à des mots courants.
 
 ## Installation
 
@@ -76,7 +76,8 @@ Le bouton **S'entraîner** propose trois exercices de 3 minutes. Le temps s'arr�
 - Quand l'objectif vient d'un exercice, Déclic montre aussi si le progrès se retrouve dans ta frappe de tous les jours.
 - Les exercices sont gardés à part. Ils ne changent ni ta vitesse du jour, ni ton historique. Un exercice de moins de 30 secondes n'est pas gardé.
 - Le passage d'un mot au suivant n'est mesuré que pendant les exercices.
-- Les textes sont en français et s'adaptent à la disposition choisie dans Windows (AZERTY, QWERTY, QWERTZ...) : ce qu'elle ne permet pas de taper est écarté. Sur un QWERTY américain ou britannique sans accents, il reste environ trois mots sur quatre, et 8 citations sur 38.
+- **Langue des textes**, en haut de la page : français ou anglais. Le reste de l'écran est en français. Les vitesses de chaque langue sont comparées à part ; les temps par touche servent aux deux.
+- Les textes s'adaptent à la disposition choisie dans Windows (AZERTY, QWERTY, QWERTZ...) : ce qu'elle ne permet pas de taper est écarté. Sur un QWERTY américain ou britannique sans accents, il reste environ trois mots français sur quatre, et 8 citations sur 38. Les textes anglais, eux, se tapent en entier.
 
 ## Tes mots difficiles
 
@@ -127,6 +128,7 @@ Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : roue des 
 - `applications.txt` : les applications autorisées, modifiable à la main.
 - `propositions.txt` : les applications refusées, et celles déjà proposées sans réponse.
 - `mots.txt` : l'option des mots difficiles et ses totaux. Le supprimer éteint l'option.
+- `exercices.txt` : la langue des textes d'exercice.
 - `widget.txt` : la place de la vitesse en direct.
 
 ## Ce qui est protégé
@@ -166,7 +168,7 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\direct.py` vérifie que l'écran et le widget suivent la frappe en direct et mesure ce que cela coûte.
 
-`tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
+`tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--anglais`, il vérifie les textes en anglais. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
 
 `tests\reel\reglages.py` vérifie les réglages et la carte. Il ouvre quelques fenêtres pendant une minute, sans simuler de touches, et s'arrête si une autre passe devant.
 
@@ -192,7 +194,8 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/pace.rs` | Mots difficiles d'un exercice : temps attendu et temps réel |
 | `src/words.rs`, `src/wordbook.rs` | Mots difficiles de tous les jours : suivi et totaux, puis page et accord |
 | `assets/mots-neutres.txt` | Les seuls mots que cette option peut retenir |
-| `assets/mots.txt`, `assets/citations.txt` | Textes des exercices |
+| `assets/mots.txt`, `assets/citations.txt` | Textes des exercices, en français |
+| `assets/mots-en.txt`, `assets/citations-en.txt` | Les mêmes en anglais |
 | `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |
 | `src/main.rs` | Écoute du clavier, icône et menu |
 | `distribution/` | Ce que contient le fichier à télécharger, et le script qui le prépare |

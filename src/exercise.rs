@@ -4,11 +4,47 @@
 //! Le texte est connu d'avance : seuls des totaux par touche et par enchaînement en sortent.
 
 use crate::{day::{MIN_KEY_COUNT, key_name}, pace::{self, Hard, Pass, Step}, stats::{MAX_GAP_MS, MAX_REACH_MS, wpm}};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-pub const WORDS: &str = include_str!("../assets/mots.txt");
-/// Une citation par ligne : « Auteur, Œuvre|texte ».
-pub const QUOTES: &str = include_str!("../assets/citations.txt");
+/// Langue des textes à taper. Le reste de l'écran est toujours en français.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Lang {
+    #[default]
+    French = 0,
+    English = 1,
+}
+
+impl Lang {
+    pub fn words(self) -> &'static str {
+        match self {
+            Lang::French => include_str!("../assets/mots.txt"),
+            Lang::English => include_str!("../assets/mots-en.txt"),
+        }
+    }
+
+    /// Une citation par ligne : « Auteur, Œuvre|texte ».
+    pub fn quotes(self) -> &'static str {
+        match self {
+            Lang::French => include_str!("../assets/citations.txt"),
+            Lang::English => include_str!("../assets/citations-en.txt"),
+        }
+    }
+
+    /// Touches et enchaînements que les mots de cette langue font travailler.
+    pub fn reach(self, layout: &Layout) -> HashSet<Spot> {
+        let mut out = HashSet::new();
+        let (mut starts, mut ends) = (HashSet::new(), HashSet::new());
+        for w in self.words().split_whitespace().filter(|w| typable(w, layout)) {
+            let s = spots(w, layout);
+            let keys: Vec<u8> = s.iter().filter(|s| s.second == 0).map(|s| s.first).collect();
+            starts.insert(keys[0]);
+            ends.insert(keys[keys.len() - 1]);
+            out.extend(s);
+        }
+        out.extend(ends.iter().flat_map(|a| starts.iter().map(|b| Spot { first: *a, second: *b, space: true })));
+        out
+    }
+}
 
 pub const LENGTH_MS: u64 = 3 * 60_000;
 /// Un exercice arrêté plus tôt n'est pas gardé.
@@ -41,6 +77,11 @@ impl Drill {
             Drill::Links => "Enchaînements",
             Drill::Quotes => "Citations",
         }
+    }
+
+    /// Numéro dans le journal. Chaque langue a les siens : leurs vitesses ne se comparent pas.
+    pub fn kind(self, lang: Lang) -> u8 {
+        self as u8 + 10 * lang as u8
     }
 }
 
@@ -88,6 +129,7 @@ pub type Layout = HashMap<char, (Option<u8>, u8)>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub drill: Drill,
+    pub lang: Lang,
     pub ms: u64,
     /// Caractères justes à la fin : ils font la vitesse.
     pub chars: u64,
@@ -227,10 +269,10 @@ struct Word {
 }
 
 /// Suite de mots choisie selon les difficultés.
-fn compose(drill: Drill, needs: &HashMap<Spot, f64>, layout: &Layout, dice: &mut Dice) -> Vec<&'static str> {
+fn compose(drill: Drill, lang: Lang, needs: &HashMap<Spot, f64>, layout: &Layout, dice: &mut Dice) -> Vec<&'static str> {
     // Dans les enchaînements, la touche seule compte moins ; dans les mots, l'inverse.
     let (key, pair) = if drill == Drill::Links { (0.3, 1.0) } else { (1.0, 0.5) };
-    let words: Vec<Word> = WORDS.split_whitespace().filter(|w| typable(w, layout)).map(|text| {
+    let words: Vec<Word> = lang.words().split_whitespace().filter(|w| typable(w, layout)).map(|text| {
         let spots = spots(text, layout);
         let keys: Vec<u8> = spots.iter().filter(|s| s.second == 0).map(|s| s.first).collect();
         let need: f64 = spots.iter().map(|s| needs.get(s).copied().unwrap_or(0.0) * if s.second == 0 { key } else { pair }).sum();
@@ -288,6 +330,7 @@ pub enum Mark {
 
 pub struct Session {
     pub drill: Drill,
+    lang: Lang,
     pub text: Vec<char>,
     /// Un repère par caractère déjà tapé.
     pub marks: Vec<Mark>,
@@ -311,12 +354,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(drill: Drill, needs: &HashMap<Spot, f64>, layout: Layout, seed: u64) -> Session {
+    pub fn new(drill: Drill, lang: Lang, needs: &HashMap<Spot, f64>, layout: Layout, seed: u64) -> Session {
         let mut dice = Dice(seed | 1);
         (0..8).for_each(|_| { dice.roll(); });
         let mut quotes = vec![];
         let text: Vec<char> = if drill == Drill::Quotes {
-            let mut all: Vec<_> = QUOTES.lines().filter_map(|l| l.split_once('|')).filter(|q| typable(q.1, &layout)).map(|q| (dice.roll(), q)).collect();
+            let mut all: Vec<_> = lang.quotes().lines().filter_map(|l| l.split_once('|')).filter(|q| typable(q.1, &layout)).map(|q| (dice.roll(), q)).collect();
             all.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut text = vec![];
             for (_, (author, quote)) in all {
@@ -329,10 +372,10 @@ impl Session {
             }
             text
         } else {
-            compose(drill, needs, &layout, &mut dice).join(" ").chars().collect()
+            compose(drill, lang, needs, &layout, &mut dice).join(" ").chars().collect()
         };
         Session {
-            drill, missed: vec![false; text.len()], text, marks: vec![], quotes, layout, spots: Tallies::new(), steps: vec![], past: Tallies::new(),
+            drill, lang, missed: vec![false; text.len()], text, marks: vec![], quotes, layout, spots: Tallies::new(), steps: vec![], past: Tallies::new(),
             last: None, before_space: None, active: 0, spent: 0, done: false,
         }
     }
@@ -570,6 +613,7 @@ impl Session {
     pub fn record(&self) -> Record {
         Record {
             drill: self.drill,
+            lang: self.lang,
             ms: self.active,
             chars: self.marks.iter().filter(|m| **m == Mark::Right).count() as u64,
             typed: self.at() as u64,
@@ -606,7 +650,7 @@ mod tests {
         Spot { first: a as u8, second: b as u8, space }
     }
     fn session(drill: Drill, text: &str) -> Session {
-        let mut s = Session::new(drill, &none(), layout(), 1);
+        let mut s = Session::new(drill, Lang::French, &none(), layout(), 1);
         s.text = text.chars().collect();
         s.missed = vec![false; s.text.len()];
         s.quotes.clear();
@@ -633,18 +677,40 @@ mod tests {
     #[test]
     fn textes_tapables() {
         let l = layout();
-        let words: Vec<_> = WORDS.split_whitespace().collect();
-        assert!(words.len() > 1000);
-        for w in &words {
-            assert!(typable(w, &l), "{w}");
+        for lang in [Lang::French, Lang::English] {
+            let words: Vec<_> = lang.words().split_whitespace().collect();
+            assert!(words.len() > 1000);
+            for w in &words {
+                assert!(typable(w, &l) && (lang == Lang::French || w.is_ascii()), "{w}");
+            }
+            assert_eq!(words.iter().collect::<HashSet<_>>().len(), words.len(), "aucun doublon");
+            assert!(lang.quotes().lines().count() >= 25);
+            for q in lang.quotes().lines() {
+                let (who, text) = q.split_once('|').expect(q);
+                assert!(!who.is_empty() && typable(text, &l) && !text.contains("  ") && text.trim() == text, "{q}");
+                assert!((40..=230).contains(&text.chars().count()), "{q}");
+                assert!(lang == Lang::French || text.is_ascii(), "{q}");
+            }
         }
-        assert_eq!(words.iter().collect::<std::collections::HashSet<_>>().len(), words.len(), "aucun doublon");
-        assert!(QUOTES.lines().count() >= 25);
-        for q in QUOTES.lines() {
-            let (who, text) = q.split_once('|').expect(q);
-            assert!(!who.is_empty() && typable(text, &l) && !text.contains("  ") && text.trim() == text, "{q}");
-            assert!((40..=230).contains(&text.chars().count()), "{q}");
+    }
+
+    #[test]
+    fn anglais() {
+        let l = layout();
+        let s = Session::new(Drill::Review, Lang::English, &none(), l.clone(), 42);
+        let start: String = s.text[..600].iter().collect();
+        for c in 'a'..='z' {
+            assert!(start.matches(c).count() >= MIN_DRILL_COUNT as usize, "{c} : {}", start.matches(c).count());
         }
+        // Un clavier sans accents tape tout.
+        let mut plain = l.clone();
+        plain.retain(|c, _| c.is_ascii());
+        assert_eq!(Session::new(Drill::Quotes, Lang::English, &none(), plain, 3).quotes.len(), Lang::English.quotes().lines().count());
+        // Le « é » ne se travaille qu'en français, le « th » surtout en anglais.
+        let (fr, en) = (Lang::French.reach(&l), Lang::English.reach(&l));
+        let e = Spot::key(l[&'é'].1);
+        assert!(fr.contains(&e) && !en.contains(&e) && en.contains(&pair('T', 'H', false)) && en.contains(&pair('E', 'P', true)));
+        assert!(Drill::Words.kind(Lang::French) == 1 && Drill::Words.kind(Lang::English) == 11);
     }
 
     #[test]
@@ -761,7 +827,7 @@ mod tests {
 
     #[test]
     fn bilan_couvre_les_lettres() {
-        let s = Session::new(Drill::Review, &none(), layout(), 42);
+        let s = Session::new(Drill::Review, Lang::French, &none(), layout(), 42);
         assert!(s.text.len() >= TEXT_LEN - 1);
         // À 40 mots/min, trois minutes font 600 caractères.
         let start: String = s.text[..600].iter().collect();
@@ -773,7 +839,7 @@ mod tests {
     #[test]
     fn le_texte_vise_les_difficultes() {
         let share = |drill, needs: &HashMap<Spot, f64>, what: &dyn Fn(&str) -> usize| {
-            let s = Session::new(drill, needs, layout(), 7);
+            let s = Session::new(drill, Lang::French, needs, layout(), 7);
             what(&s.text.iter().collect::<String>()) as f64 / s.text.len() as f64
         };
         let x = |t: &str| t.matches('x').count();
@@ -784,26 +850,26 @@ mod tests {
         let ep = |t: &str| t.matches("e p").count();
         assert!(share(Drill::Links, &HashMap::from([(pair('E', 'P', true), 0.8)]), &ep) > 3.0 * share(Drill::Links, &none(), &ep));
         // Des mots variés, même pour une seule difficulté.
-        let s = Session::new(Drill::Words, &HashMap::from([(Spot::key(b'P'), 0.8), (Spot::key(180), 1.2)]), layout(), 7);
+        let s = Session::new(Drill::Words, Lang::French, &HashMap::from([(Spot::key(b'P'), 0.8), (Spot::key(180), 1.2)]), layout(), 7);
         let start: String = s.text[..600].iter().collect();
         let words: Vec<_> = start.split(' ').collect();
         assert!(words.iter().collect::<std::collections::HashSet<_>>().len() * 10 >= words.len() * 8, "{start}");
         // Jamais le même mot trop près.
-        let s = Session::new(Drill::Words, &HashMap::from([(Spot::key(183), 3.0)]), layout(), 9);
+        let s = Session::new(Drill::Words, Lang::French, &HashMap::from([(Spot::key(183), 3.0)]), layout(), 9);
         let text: String = s.text.iter().collect();
         let words: Vec<_> = text.split(' ').collect();
         assert!(words.windows(SPACING + 1).all(|w| !w[1..].contains(&w[0])));
         // Clavier sans accents : les mots impossibles sont écartés.
         let mut plain = layout();
         plain.retain(|c, _| c.is_ascii());
-        assert!(Session::new(Drill::Quotes, &none(), plain.clone(), 3).text.iter().all(char::is_ascii));
-        assert!(!Session::new(Drill::Words, &none(), plain, 3).text.is_empty());
+        assert!(Session::new(Drill::Quotes, Lang::French, &none(), plain.clone(), 3).text.iter().all(char::is_ascii));
+        assert!(!Session::new(Drill::Words, Lang::French, &none(), plain, 3).text.is_empty());
     }
 
     #[test]
     fn citations_et_lignes() {
-        let s = Session::new(Drill::Quotes, &none(), layout(), 5);
-        assert_eq!(s.quotes.len(), QUOTES.lines().count());
+        let s = Session::new(Drill::Quotes, Lang::French, &none(), layout(), 5);
+        assert_eq!(s.quotes.len(), Lang::French.quotes().lines().count());
         let q = s.quote().unwrap();
         assert_eq!(q.from, 0);
         for q in &s.quotes {
@@ -849,7 +915,7 @@ mod tests {
     /// Personne simulée : temps propres à chaque enchaînement, hasard à chaque frappe, et quelques mots durs.
     fn simulate(seed: u64, hesitant: &[&str]) -> Session {
         let l = layout();
-        let mut s = Session::new(Drill::Words, &none(), l.clone(), seed);
+        let mut s = Session::new(Drill::Words, Lang::French, &none(), l.clone(), seed);
         let mut dice = Dice(seed * 7919 + 1);
         for _ in 0..8 { dice.roll(); }
         let mut t = 1000;

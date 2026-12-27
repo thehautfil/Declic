@@ -23,7 +23,7 @@ use windows::{
 };
 use declic::{
     day::{self, KeyView, Range, Raw, View, app_name, civil, day_number, duration, long_date, number, short_date, words},
-    exercise::Drill,
+    exercise::{Drill, Lang},
     history::{self, MONTH, Point, SPAN, Trend, YEAR},
     policy::Approved,
     store,
@@ -83,6 +83,8 @@ enum Spot {
     Point(usize),
     Start(Drill),
     NextGoal,
+    /// Langue des textes d'exercice.
+    Speak(Lang),
     Act(settings::Act),
 }
 
@@ -444,6 +446,7 @@ impl Screen {
             }
             Some(Spot::Start(drill)) => self.start(drill),
             Some(Spot::NextGoal) => self.next_goal(),
+            Some(Spot::Speak(lang)) => self.speak(lang),
             Some(Spot::Act(act)) => self.act(act),
             Some(Spot::Key(_)) | None => {}
         }
