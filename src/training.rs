@@ -2,14 +2,15 @@
 
 use super::{Align::*, BAR, BLANK, BLANK_INK, EDGE, INK, LEVELS, Page, Pen, SOFT, Screen, Spot, board, rect};
 use declic::{
+    own,
     exercise::{self, Drill, LENGTH_MS, Lang, Layout, Mark, Quote, Record, Session, Spot as Target, Tallies},
     pace::Hard,
     store,
 };
-use std::{collections::{HashMap, HashSet}, fs, path::Path};
+use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 use windows::{
-    Win32::{Graphics::{Direct2D::Common::*, DirectWrite::*}, System::SystemInformation::GetTickCount, UI::Input::KeyboardAndMouse::*},
-    core::{Interface, Result},
+    Win32::{Foundation::{ERROR_CANCELLED, HWND}, System::Com::*, UI::Shell::{Common::COMDLG_FILTERSPEC, *}, Graphics::{Direct2D::Common::*, DirectWrite::*}, System::SystemInformation::GetTickCount, UI::Input::KeyboardAndMouse::*},
+    core::{Interface, Result, w},
 };
 
 const RED: u32 = LEVELS[4].0;
@@ -34,6 +35,11 @@ pub struct Training {
     /// Langue choisie, et ce que ses mots font travailler.
     lang: Lang,
     reach: HashSet<Target>,
+    /// Son propre texte : l'emplacement du fichier, jamais son contenu.
+    text: Option<PathBuf>,
+    text_error: Option<String>,
+    /// Le bouton pour choisir le fichier vient d'être cliqué.
+    pub pick: bool,
     /// Dernière touche enfoncée : heure et code.
     down: (u64, u8),
     /// Dernière touche fausse, pour la montrer dans les mots difficiles.
@@ -44,10 +50,68 @@ pub struct Training {
 
 const FILE: &str = "exercices.txt";
 
-/// Langue gardée d'une fois à l'autre. Dans le doute, le français.
-fn saved_lang(folder: &Path) -> Lang {
+/// Langue et fichier gardés d'une fois à l'autre. Dans le doute, le français.
+fn saved(folder: &Path) -> (Lang, Option<PathBuf>) {
     let s = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
-    if s.lines().any(|l| l.trim() == "langue = anglais") { Lang::English } else { Lang::French }
+    let lang = if s.lines().any(|l| l.trim() == "langue = anglais") { Lang::English } else { Lang::French };
+    (lang, s.lines().find_map(|l| l.strip_prefix("texte = ")).map(|p| p.trim().into()))
+}
+
+/// Fenêtre de Windows elle-même : certains gestionnaires de fichiers la remplacent par la leur, que l'essai ne sait pas piloter.
+#[cfg(feature = "essai")]
+unsafe fn windows_dialog() -> Result<IFileOpenDialog> {
+    use windows::{Win32::System::LibraryLoader::*, core::{GUID, HRESULT, s}};
+    unsafe {
+        let make = GetProcAddress(LoadLibraryW(w!("comdlg32.dll"))?, s!("DllGetClassObject")).ok_or_else(windows::core::Error::from_win32)?;
+        let make: unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT = std::mem::transmute(make);
+        let mut factory = None::<IClassFactory>;
+        make(&FileOpenDialog, &IClassFactory::IID, &mut factory as *mut _ as *mut _).ok()?;
+        factory.ok_or_else(windows::core::Error::empty)?.CreateInstance(None)
+    }
+}
+
+/// Demande un fichier de texte. `Ok(None)` : annulé.
+pub fn pick_text(owner: HWND) -> Result<Option<PathBuf>> {
+    unsafe {
+        // Déjà fait la fois d'avant : sans conséquence.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        #[cfg(not(feature = "essai"))]
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        #[cfg(feature = "essai")]
+        let d = windows_dialog()?;
+        d.SetTitle(w!("Choisis ton texte"))?;
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Textes (*.txt, *.md)"), pszSpec: w!("*.txt;*.md") }])?;
+        // Le choix ne s'ajoute pas aux documents récents de Windows.
+        d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT)?;
+        match d.Show(owner) {
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+            shown => shown?,
+        }
+        let name = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_string();
+        CoTaskMemFree(Some(name.0 as *const _));
+        Ok(path.ok().map(PathBuf::from))
+    }
+}
+
+/// Lit le texte sur place et le prépare pour ce clavier.
+fn read_text(path: &Path, layout: &Layout) -> std::result::Result<Vec<String>, String> {
+    let meta = fs::metadata(path).map_err(|_| "Ce fichier est introuvable. Choisis-en un autre.")?;
+    if meta.len() > own::MAX_BYTES {
+        return Err("Ce fichier est trop gros : 2 Mo au plus.".into());
+    }
+    let bytes = fs::read(path).map_err(|_| "Ce fichier ne s’ouvre pas. Il est peut-être utilisé ailleurs.")?;
+    let text = own::decode(&bytes).ok_or("Ce fichier n’est pas un texte simple.")?;
+    let keyboard = unsafe { GetKeyboardLayout(0) };
+    // Les accents seuls demandent une touche morte puis l'espace. Les signes d'imprimerie (« ’ œ) cachés
+    // derrière AltGr sont remplacés par leur forme courante ; `@`, `#` ou `€`, eux, se tapent bien ainsi.
+    let can = |c: char| {
+        let n = if "^¨`´~".contains(c) || c.is_whitespace() || c.is_control() || c as u32 > 0xFFFF { -1 } else { unsafe { VkKeyScanExW(c as u16, keyboard) } };
+        layout.contains_key(&c) || (n != -1 && (c.is_ascii() || c == '€' || n >> 8 & 6 == 0))
+    };
+    let markdown = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+    let passages = own::passages(&text, markdown, can);
+    if passages.is_empty() { Err("Ce fichier est trop court pour un exercice.".into()) } else { Ok(passages) }
 }
 
 fn now() -> u64 {
@@ -91,11 +155,42 @@ pub fn layout(keyboard: HKL) -> Layout {
 impl Screen {
     /// Change la langue des textes.
     pub fn speak(&mut self, lang: Lang) {
-        let text = if lang == Lang::English { "langue = anglais\n" } else { "langue = français\n" };
-        if let Err(e) = fs::write(self.folder.join(FILE), text) {
-            self.error = Some(format!("Langue non gardée : {e}"));
-        }
+        self.save_choices(lang, self.training.text.clone());
         self.set_lang(lang);
+    }
+
+    fn save_choices(&mut self, lang: Lang, text: Option<PathBuf>) {
+        let mut s = format!("langue = {}\n", if lang == Lang::English { "anglais" } else { "français" });
+        if let Some(p) = text {
+            s += &format!("texte = {}\n", p.display());
+        }
+        if let Err(e) = fs::write(self.folder.join(FILE), s) {
+            self.error = Some(format!("Choix non gardé : {e}"));
+        }
+    }
+
+    /// Réponse de la fenêtre de choix.
+    pub fn picked(&mut self, answer: Result<Option<PathBuf>>) {
+        match answer {
+            Ok(Some(path)) => self.set_text(Some(path)),
+            Ok(None) => {}
+            Err(e) => {
+                #[cfg(feature = "essai")]
+                eprintln!("choix du fichier : {e:?}");
+                self.training.text_error = Some(format!("La fenêtre de choix ne s’ouvre pas : {}", e.message()));
+            }
+        }
+    }
+
+    /// Choisit son propre texte, ou l'oublie. Un fichier illisible ne remplace pas le précédent.
+    pub fn set_text(&mut self, path: Option<PathBuf>) {
+        self.training.text_error = None;
+        if let Some(Err(e)) = path.as_ref().map(|p| read_text(p, &self.training.layout)) {
+            self.training.text_error = Some(e);
+            return;
+        }
+        self.save_choices(self.training.lang, path.clone());
+        self.training.text = path;
     }
 
     fn set_lang(&mut self, lang: Lang) {
@@ -110,7 +205,9 @@ impl Screen {
     }
 
     pub fn load_training(&mut self) {
-        self.set_lang(saved_lang(&self.folder));
+        let (lang, text) = saved(&self.folder);
+        self.set_lang(lang);
+        self.training.text = text;
         let path = self.folder.join("journal.db");
         while let Some((day, r)) = self.training.unsaved.first() {
             if let Err(e) = store::save_exercise(&path, *day, r) {
@@ -130,7 +227,18 @@ impl Screen {
         self.load_training();
         let t = &mut self.training;
         let needs = exercise::needs(&t.data.daily, &t.data.drills);
-        let mut s = Session::new(drill, t.lang, &needs, t.layout.clone(), now());
+        let mut s = match (drill, &t.text) {
+            (Drill::Own, Some(path)) => match read_text(path, &t.layout) {
+                Ok(p) => Session::own(&file_name(path), &p, t.layout.clone(), now()),
+                Err(e) => {
+                    t.text_error = Some(e);
+                    return self.go(Page::Train);
+                }
+            },
+            (Drill::Own, None) => return self.go(Page::Train),
+            _ => Session::new(drill, t.lang, &needs, t.layout.clone(), now()),
+        };
+        t.text_error = None;
         s.past = t.data.drills.clone();
         t.session = Some(s);
         t.slip = false;
@@ -219,6 +327,11 @@ impl Screen {
     }
 }
 
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name.chars().count() > 44 { name.chars().take(43).chain(['…']).collect() } else { name.into() }
+}
+
 pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
@@ -300,7 +413,7 @@ pub fn draw_session(p: &mut Pen, t: &Training, labels: &HashMap<u8, String>) -> 
     let left = s.left(now());
     let r = s.record();
     let speed = if r.ms >= 2000 { r.speed().to_string() } else { "–".into() };
-    if s.drill == Drill::Quotes {
+    if matches!(s.drill, Drill::Quotes | Drill::Own) {
         return draw_quote(p, s, left, &speed);
     }
     p.text(s.drill.name(), 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
@@ -396,13 +509,15 @@ fn draw_quote(p: &mut Pen, s: &Session, left: u64, speed: &str) -> Result<()> {
     p.text(&clock(left), 51.0, 36.0, 200.0, 42.0, true, Left, INK)?;
     p.text(&format!("{speed} mots/min"), 929.0, 46.0, 300.0, 21.0, true, Right, INK)?;
     if let Some(Quote { author, from, to }) = s.quote() {
-        let lines = s.lines(*from, *to, LINE);
+        // Un passage en capitales est bien plus large.
+        let capitals = s.text[*from..*to].iter().filter(|c| c.is_uppercase()).count();
+        let lines = s.lines(*from, *to, if capitals * 3 > to - from { 30 } else { LINE });
         let top = 370.0 - lines.len() as f32 * 32.0;
         for (i, l) in lines.iter().enumerate() {
             p.typed(s, *l, 140.0, top + i as f32 * 64.0, 42.0)?;
         }
         // Entre deux citations, l'espace fait passer à la suivante.
-        let end = if s.at() == *to { "  ·  Espace pour la suivante" } else { "" };
+        let end = match s.drill { _ if s.at() < *to => "", Drill::Own => "  ·  Espace pour la suite", _ => "  ·  Espace pour la suivante" };
         p.text(&format!("{author}{end}"), 140.0, top + lines.len() as f32 * 64.0 + 20.0, 1000.0, 17.0, false, Left, SOFT)?;
     }
     p.text(if s.started() { "Échap pour arrêter" } else { "Le temps part à ta première touche et s’arrête quand tu t’arrêtes. Échap pour arrêter." }, 51.0, 728.0, 1178.0, 15.0, false, Center, SOFT)?;
@@ -425,9 +540,9 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
     let needs = exercise::needs(&t.data.daily, &t.data.drills);
     let title = match best {
         Drill::Review => "Commence par un bilan de trois minutes.",
-        _ => "Trois minutes, et trois façons de t’entraîner.",
+        _ => "Trois minutes, et plusieurs façons de t’entraîner.",
     };
-    p.text(title, 51.0, 62.0, 900.0, 42.0, true, Left, INK)?;
+    p.text(title, 51.0, 62.0, 1100.0, 42.0, true, Left, INK)?;
     p.text("Langue des textes", 51.0, 145.0, 170.0, 17.0, false, Left, SOFT)?;
     for (x, lang, label) in [(211.0, Lang::French, "Français"), (311.0, Lang::English, "Anglais")] {
         let r = rect(x, 142.0, 90.0, 28.0);
@@ -454,11 +569,33 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
         }
         start_button(p, "Commencer", rect(x, 458.0, 200.0, 46.0), drill, drill == best, hover, spots)?;
     }
-    p.rule(51.0, 566.0, 1178.0);
+    p.rule(51.0, 566.0, 569.0);
     p.text("Bilan", 51.0, 582.0, 300.0, 24.0, true, Left, INK)?;
-    p.text("Toutes les lettres, pour mettre à jour tes difficultés et ton prochain objectif.", 51.0, 622.0, 700.0, 17.0, false, Left, SOFT)?;
-    start_button(p, "Faire le bilan", rect(859.0, 588.0, 200.0, 46.0), Drill::Review, best == Drill::Review, hover, spots)?;
-    p.text("Tes exercices sont gardés à part : ils ne changent ni ta vitesse du jour, ni ton historique.", 51.0, 728.0, 1100.0, 15.0, false, Left, SOFT)?;
+    p.text("Toutes les lettres, pour mettre à jour ton prochain objectif.", 51.0, 616.0, 560.0, 17.0, false, Left, SOFT)?;
+    start_button(p, "Faire le bilan", rect(51.0, 676.0, 200.0, 46.0), Drill::Review, best == Drill::Review, hover, spots)?;
+    let x = 660.0;
+    p.rule(x, 566.0, 569.0);
+    p.text(Drill::Own.name(), x, 582.0, 300.0, 24.0, true, Left, INK)?;
+    let last = t.data.last.iter().find(|l| l.0 == Drill::Own.kind(Lang::French)).map(|l| format!("La dernière fois : {} mots/min, {}\u{a0}% justes.", l.1, l.2));
+    let mut left = x;
+    if let Some(path) = &t.text {
+        p.text(&file_name(path), x, 616.0, 569.0, 17.0, true, Left, INK)?;
+        start_button(p, "Commencer", rect(x, 676.0, 200.0, 46.0), Drill::Own, false, hover, spots)?;
+        left += 216.0;
+    }
+    match (&t.text_error, &t.text) {
+        (Some(e), text) => p.text(e, x, if text.is_some() { 642.0 } else { 616.0 }, 569.0, 15.0, false, Left, RED)?,
+        (_, Some(_)) => p.text(&last.unwrap_or("Déclic retient où est ce fichier, jamais ce qu’il contient.".into()), x, 642.0, 569.0, 15.0, false, Left, SOFT)?,
+        _ => p.text("Un fichier .txt ou .md à recopier. Déclic n’en garde pas le contenu.", x, 616.0, 560.0, 17.0, false, Left, SOFT)?,
+    };
+    let more: &[(&str, f32, Spot)] = if t.text.is_some() { &[("Changer", 120.0, Spot::PickText), ("Oublier", 120.0, Spot::DropText)] } else { &[("Choisir un fichier", 200.0, Spot::PickText)] };
+    for (label, w, spot) in more {
+        let r = rect(left, 676.0, *w, 46.0);
+        p.action(label, r, false, hover == Some(*spot))?;
+        spots.push((r, *spot));
+        left += w + 16.0;
+    }
+    p.text("Tes exercices sont gardés à part : ils ne changent ni ta vitesse du jour, ni ton historique.", 51.0, 746.0, 1100.0, 15.0, false, Left, SOFT)?;
     Ok(())
 }
 

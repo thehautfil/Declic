@@ -3,6 +3,7 @@ pub mod day;
 pub mod exercise;
 pub mod history;
 pub mod live;
+pub mod own;
 pub mod pace;
 pub mod policy;
 pub mod propose;

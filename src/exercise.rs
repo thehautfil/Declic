@@ -67,6 +67,8 @@ pub enum Drill {
     Words = 1,
     Links = 2,
     Quotes = 3,
+    /// Un texte de la personne, lu dans son fichier.
+    Own = 4,
 }
 
 impl Drill {
@@ -76,6 +78,7 @@ impl Drill {
             Drill::Words => "Mots difficiles",
             Drill::Links => "Enchaînements",
             Drill::Quotes => "Citations",
+            Drill::Own => "Ton texte",
         }
     }
 
@@ -320,6 +323,17 @@ pub struct Quote {
     pub to: usize,
 }
 
+impl Quote {
+    fn push(quotes: &mut Vec<Quote>, text: &mut Vec<char>, author: &str, quote: &str) {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        let from = text.len();
+        text.extend(quote.chars());
+        quotes.push(Quote { author: author.into(), from, to: text.len() });
+    }
+}
+
 // ---- Déroulé
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -354,6 +368,21 @@ pub struct Session {
 }
 
 impl Session {
+    /// Exercice sur les passages d'un fichier : dans l'ordre, à partir d'un endroit au hasard si le texte est long.
+    pub fn own(name: &str, passages: &[String], layout: Layout, seed: u64) -> Session {
+        let long = passages.iter().map(|p| p.chars().count()).sum::<usize>() > TEXT_LEN;
+        let start = if long { seed as usize % passages.len() } else { 0 };
+        let (mut text, mut quotes) = (vec![], vec![]);
+        for p in passages[start..].iter().chain(&passages[..start]) {
+            if text.len() >= TEXT_LEN {
+                break;
+            }
+            Quote::push(&mut quotes, &mut text, name, p);
+        }
+        // La langue du fichier n'est pas connue : une seule sorte, quel que soit le choix des autres textes.
+        Session::with(Drill::Own, Lang::French, text, quotes, layout)
+    }
+
     pub fn new(drill: Drill, lang: Lang, needs: &HashMap<Spot, f64>, layout: Layout, seed: u64) -> Session {
         let mut dice = Dice(seed | 1);
         (0..8).for_each(|_| { dice.roll(); });
@@ -363,17 +392,16 @@ impl Session {
             all.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut text = vec![];
             for (_, (author, quote)) in all {
-                if !text.is_empty() {
-                    text.push(' ');
-                }
-                let from = text.len();
-                text.extend(quote.chars());
-                quotes.push(Quote { author: author.into(), from, to: text.len() });
+                Quote::push(&mut quotes, &mut text, author, quote);
             }
             text
         } else {
             compose(drill, lang, needs, &layout, &mut dice).join(" ").chars().collect()
         };
+        Session::with(drill, lang, text, quotes, layout)
+    }
+
+    fn with(drill: Drill, lang: Lang, text: Vec<char>, quotes: Vec<Quote>, layout: Layout) -> Session {
         Session {
             drill, lang, missed: vec![false; text.len()], text, marks: vec![], quotes, layout, spots: Tallies::new(), steps: vec![], past: Tallies::new(),
             last: None, before_space: None, active: 0, spent: 0, done: false,
@@ -393,6 +421,7 @@ impl Session {
     }
 
     /// Touches attendues maintenant : une touche morte d'abord, s'il en faut une.
+    /// `None` pour un caractère qui se tape mais ne se mesure pas, comme un chiffre.
     pub fn expected(&self) -> Option<(Option<u8>, u8)> {
         let c = self.text.get(self.at())?;
         if *c == ' ' { Some((None, 0x20)) } else { self.layout.get(c).copied() }
@@ -474,7 +503,7 @@ impl Session {
         let gap = self.clock(t);
         let at = self.at();
         let wanted = self.text[at];
-        let Some((_, vk)) = self.expected() else { return };
+        let vk = self.expected().map(|e| e.1);
         if c == wanted {
             if c == ' ' {
                 // L'espace n'entre pas dans le détail par touche, comme dans la frappe normale.
@@ -482,12 +511,12 @@ impl Session {
                     (Some((_, Some(from))), Some(g)) if g <= MAX_REACH_MS => Some((g, from)),
                     _ => None,
                 };
-            } else {
+            } else if let Some(vk) = vk {
                 self.step(vk, gap);
                 self.count(vk, gap);
             }
             self.marks.push(Mark::Right);
-            self.last = Some((t, Some(vk)));
+            self.last = Some((t, vk));
             // Un mot hésitant revient une fois : une seule lenteur peut être un hasard.
             if c == ' ' && self.drill == Drill::Words {
                 let (from, to) = self.word(at - 1);
@@ -508,11 +537,11 @@ impl Session {
         }
     }
 
-    fn miss(&mut self, at: usize, vk: u8) {
+    fn miss(&mut self, at: usize, vk: Option<u8>) {
         if std::mem::replace(&mut self.missed[at], true) {
             return;
         }
-        if vk != 0x20 {
+        if let Some(vk) = vk.filter(|v| *v != 0x20) {
             self.spots.entry(Spot::key(vk)).or_default().errors += 1;
             let before = |i: usize| at.checked_sub(i).and_then(|i| self.text.get(i));
             let spot = match (before(1), before(2)) {
@@ -630,6 +659,29 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn son_propre_texte() {
+        let mut s = Session::own("notes.txt", &["ab 12 ab".into(), "ba".into()], layout(), 7);
+        assert_eq!((s.text.iter().collect::<String>().as_str(), s.quotes.len()), ("ab 12 ab ba", 2));
+        let end = write(&mut s, "ab 12 ab b", 0, 100);
+        let r = s.record();
+        let n = |c: char| r.spots.get(&Spot::key(layout()[&c].1)).copied().unwrap_or_default().count;
+        // Les chiffres se tapent et comptent dans la vitesse, sans entrer dans le détail ni l'enchaîner.
+        assert_eq!((r.chars, r.missed, n('a'), n('b')), (10, 0, 1, 3));
+        assert!(r.spots.keys().all(|s| s.first.is_ascii_alphabetic()));
+        assert_eq!(r.drill.kind(r.lang), 4);
+        s.char(end, 'x');
+        assert_eq!(s.at(), 11, "une faute avance, comme dans les citations");
+        let mut s = Session::own("n", &["12".into()], layout(), 0);
+        s.char(0, 'x');
+        assert!(s.missed[0] && s.record().spots.is_empty());
+        // Long : départ au hasard, puis dans l'ordre, sans dépasser l'utile.
+        let long: Vec<String> = (0..100).map(|i| format!("{i} {}", "a".repeat(97))).collect();
+        let s = Session::own("n", &long, layout(), 98);
+        assert_eq!(s.text[..2].iter().collect::<String>(), "98");
+        assert!(s.quotes.len() < 35 && s.text[s.quotes[2].from] == '0', "reprend au début");
+    }
 
     /// Disposition inventée : un code par lettre, `^` et `¨` en touches mortes.
     pub fn layout() -> Layout {

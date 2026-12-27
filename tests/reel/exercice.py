@@ -2,10 +2,11 @@
 
 Ne pas toucher au clavier pendant l'essai : une touche Ctrl ou Maj réelle se mêlerait aux touches envoyées.
 
-Usage : python exercice.py <declic.exe compilé avec --features essai> <dossier temporaire> [--clavier | --mots]
+Usage : python exercice.py <declic.exe compilé avec --features essai> <dossier temporaire> [--clavier | --mots | --anglais | --texte]
 
 --clavier : court essai à part, avec de vraies touches simulées et la mesure en marche (prévenir avant).
 --mots : essai à part des mots difficiles, avec des hésitations simulées (80 secondes).
+--texte : essai à part de son propre texte, choisi dans la vraie fenêtre de Windows (50 secondes).
 Il vérifie que l'exercice n'entre pas dans la frappe normale, même si Déclic est autorisé par erreur.
 """
 import atexit, ctypes, os, pathlib, shutil, sqlite3, subprocess, sys, time
@@ -142,6 +143,52 @@ if "--anglais" in sys.argv:
     click(256, 156); check("retour au français", lang() == "langue = français", lang()); shot("choix-retour"); p.kill()
     print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
 
+if "--texte" in sys.argv:
+    mine = tmp / "Mes notes d'été.md"; secret = "zirconium"
+    mine.write_text("---\ntags: prive\n---\n# Réunion du 12\n\nLe **zirconium** coûte 35 € : c’est « cher », dit Zoé. École, œuvre et [lien](http://x.fr).\n\n"
+                    + "Une phrase simple pour continuer, avec le zirconium et des mots de tous les jours. " * 12, "utf-8")
+    config = lambda: (data / "exercices.txt").read_text("utf-8") if (data / "exercices.txt").exists() else ""
+    def pick(path, ok=True):
+        """Choisit un fichier dans la fenêtre de Windows, par messages envoyés à elle seule."""
+        _, _, r, b = win32gui.GetClientRect(h); s = min(r / 1280, b / 780); x, y = (760 if "texte = " not in config() else 936, 699)
+        win32gui.PostMessage(h, win32con.WM_LBUTTONDOWN, 1, int((b - 780 * s) / 2 + y * s) << 16 | int((r - 1280 * s) / 2 + x * s))
+        d, end = 0, time.time() + 10
+        while not d and time.time() < end: d = win32gui.FindWindow("#32770", "Choisis ton texte"); time.sleep(.05)
+        if not d: raise SystemExit("ECHEC : la fenêtre de choix ne s'ouvre pas")
+        time.sleep(1.2); found = []
+        win32gui.EnumChildWindows(d, lambda c, _: found.append(c) if win32gui.GetClassName(c) == "Edit" and win32gui.GetDlgCtrlID(c) == 1148 else None, None)
+        win32gui.SendMessage(found[0], win32con.WM_SETTEXT, 0, str(path)); time.sleep(.2)
+        win32gui.PostMessage(d, win32con.WM_COMMAND, 1 if ok else 2, 0); end = time.time() + 5
+        while win32gui.IsWindow(d) and time.time() < end: time.sleep(.05)
+        time.sleep(.4)
+    p = start(); atexit.register(p.kill); click(1031, 47); shot("texte-sans"); pick(mine, ok=False); check("annuler ne change rien", config() == "", config())
+    pick(mine); check("emplacement gardé", config().splitlines() == ["langue = français", f"texte = {mine}"], config()); shot("texte-choisi")
+    click(356, 156); check("changer de langue garde le fichier", f"texte = {mine}" in config() and "anglais" in config())
+    click(760, 699); time.sleep(.2); check("titre d'abord, sans l'en-tête", text().startswith("Réunion du 12 Le zirconium coûte 35 €"), text()); shot("texte-debut")
+    typed, n, end = "", 0, time.time() + 34
+    while time.time() < end and (rest := text()):
+        at, c = state()[0], rest[0]; typed += c; n += 1; k = keys(c) if c.islower() and c not in "ëï" or c == " " else None
+        time.sleep(.05)
+        if k: [press(vk) for vk in k]
+        # Majuscules, chiffres et signes : la lettre envoyée directement, après une touche pour l'heure.
+        else: press(16); win32gui.PostMessage(h, win32con.WM_CHAR, ord(c), 0)
+        moved(at)
+        if n == 40: shot("texte-pendant")
+    check("typographie adaptée au clavier", ": c'est \"cher\", dit Zoé. " in typed and ", oeuvre et lien." in typed and "http" not in typed, typed[30:130])
+    press(win32con.VK_ESCAPE); time.sleep(.6); shot("texte-resultat")
+    check("gardé à part, sans faute", rows("SELECT kind, chars, missed FROM exercises") == [(4, n, 0)], f"{rows('SELECT kind, chars, missed FROM exercises')} pour {n}")
+    digits = {user.VkKeyScanExW(c, LAYOUT) & 255 for c in "0123456789"} - {keys(c)[0] for c in "éèàùç'-,;:!?."}
+    noted = {r[0] for r in rows("SELECT first FROM exercise_spots")} if rows("SELECT count(*) FROM sqlite_master WHERE name='exercise_spots'")[0][0] else set()
+    check("chiffres non mesurés", not digits & noted, digits & noted)
+    left = [f.name for f in data.iterdir() if any(w in f.read_bytes() for w in (secret.encode(), "Réunion".encode(), secret.encode("utf-16-le")))]
+    check("aucun mot du fichier dans le dossier de Déclic", not left, left)
+    check("rien dans la frappe normale", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
+    press(win32con.VK_ESCAPE); time.sleep(.3); click(1031, 47); shot("texte-apres")
+    bad = tmp / "faux.txt"; bad.write_bytes(b"PK\0\0" * 90); pick(bad); shot("texte-refuse"); check("fichier refusé : le précédent reste", f"texte = {mine}" in config())
+    mine.unlink(); click(760, 699); shot("texte-disparu"); check("fichier disparu : pas d'exercice", text() == "")
+    click(1072, 699); check("oublié", config().splitlines() == ["langue = anglais"], config()); shot("texte-oublie"); p.kill()
+    print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
+
 if "--mots" in sys.argv:
     # Trois mots sur lesquels on bloque après la troisième lettre, à chaque passage ; un autre est raté à chaque fois.
     p = start(); atexit.register(p.kill); click(1031, 47); click(150, 481); end = time.time() + 75; done = ""; hard, bad, passes = [], None, {}
@@ -174,7 +221,7 @@ check("aucun titre hors exercice", text() == "")
 click(1094, 475); check("le bilan démarre depuis l'objectif", len(text()) == 40, repr(text())); shot("bilan-debut")
 write(4); shot("bilan"); press(win32con.VK_ESCAPE); time.sleep(.4)
 check("arrêté trop tôt : rien n'est gardé", text() == "" and not rows("SELECT count(*) FROM exercises")[0][0])
-shot("choix-vide"); click(959, 611)
+shot("choix-vide"); click(151, 699)
 proc = win32process.GetProcessTimes; c0 = proc(p._handle); t0 = time.time(); n, faults = write(36, .05, slow="ép", wrong=25); c1 = proc(p._handle)
 cost = sum(c1[k] - c0[k] for k in ("KernelTime", "UserTime")) / 1e4
 print(f"      {n} touches : {cost / n:.1f} ms de calcul par touche, {cost / 10 / (time.time() - t0):.1f} % d'un cœur")

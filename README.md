@@ -63,11 +63,12 @@ Clic droit sur le « D » → **Afficher ma vitesse en direct** : une petite tou
 
 ![L'exercice « Mots difficiles » : une grande touche par lettre](assets/exercice.png)
 
-Le bouton **S'entraîner** propose trois exercices de 3 minutes. Le temps s'arrête quand tu t'arrêtes, et `Échap` termine l'exercice.
+Le bouton **S'entraîner** propose des exercices de 3 minutes. Le temps s'arrête quand tu t'arrêtes, et `Échap` termine l'exercice.
 
 - **Mots difficiles** : un mot à la fois, choisi pour tes touches lentes ou souvent ratées. Un mot raté ou hésitant revient un peu plus loin.
 - **Enchaînements** : des suites de mots qui répètent tes enchaînements lents, y compris d'un mot au suivant. Le clavier montre la prochaine touche.
 - **Citations** : de grands auteurs du domaine public, à recopier librement.
+- **Ton texte** : un fichier `.txt` ou `.md` de ton PC, 2 Mo au plus. Déclic le lit à chaque exercice, sans le copier : ni dans le journal, ni ailleurs. Un texte long commence à un endroit au hasard. Les signes que ton clavier ne fait pas sont remplacés (`œ` devient `oe`, `’` devient `'`), les mots impossibles à taper sont retirés, et la mise en forme Markdown disparaît. Les chiffres et les signes comme `€` se tapent, mais n'entrent pas dans le détail par touche.
 
 **Les mots qui t'ont résisté** apparaissent à la fin de l'exercice. Déclic connaît ton temps habituel pour chaque enchaînement de lettres, donc le temps qu'un mot devrait te prendre. S'il est nettement plus long, ce ne sont pas tes doigts qui bloquent, c'est le mot. Un mot n'est cité que si la lenteur ou la faute se répète, et la pause avant le mot n'est jamais comptée. Cette liste n'est pas enregistrée.
 
@@ -135,7 +136,7 @@ Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : roue des 
 - `applications.txt` : les applications autorisées, modifiable à la main.
 - `propositions.txt` : les applications refusées, et celles déjà proposées sans réponse.
 - `mots.txt` : l'option des mots difficiles et ses totaux. Le supprimer éteint l'option.
-- `exercices.txt` : la langue des textes d'exercice.
+- `exercices.txt` : la langue des textes d'exercice et, si tu en as choisi un, l'emplacement de ton propre texte. Jamais son contenu.
 - `widget.txt` : la place de la vitesse en direct.
 
 ## Ce qui est protégé
@@ -175,7 +176,7 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\direct.py` vérifie que l'écran et le widget suivent la frappe en direct et mesure ce que cela coûte.
 
-`tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--anglais`, il vérifie les textes en anglais. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
+`tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--anglais`, il vérifie les textes en anglais. Avec `--texte`, il choisit un fichier dans la vraie fenêtre de Windows et vérifie que rien n'en est gardé. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
 
 `tests\reel\reglages.py` vérifie les réglages et la carte. Il ouvre quelques fenêtres pendant une minute, sans simuler de touches, et s'arrête si une autre passe devant.
 
@@ -202,6 +203,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/welcome.rs` | Accueil du premier lancement |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
+| `src/own.rs` | Ton propre texte : lecture, nettoyage, passages |
 | `src/pace.rs` | Mots difficiles d'un exercice : temps attendu et temps réel |
 | `src/words.rs`, `src/wordbook.rs` | Mots difficiles de tous les jours : suivi et totaux, puis page et accord |
 | `assets/mots-neutres.txt` | Les seuls mots que cette option peut retenir |

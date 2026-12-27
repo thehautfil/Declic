@@ -96,6 +96,9 @@ enum Spot {
     /// Accueil : allumer une application, puis garder les choix.
     App(usize),
     KeepApps,
+    /// Son propre texte : choisir le fichier, ou l'oublier.
+    PickText,
+    DropText,
     Act(settings::Act),
 }
 
@@ -477,6 +480,9 @@ impl Screen {
             Some(Spot::Speak(lang)) => self.speak(lang),
             Some(Spot::App(i)) => self.choose_app(i),
             Some(Spot::KeepApps) => self.keep_apps(),
+            // La fenêtre de choix s'ouvre hors d'ici : l'écran doit rester libre pendant ce temps.
+            Some(Spot::PickText) => self.training.pick = true,
+            Some(Spot::DropText) => self.set_text(None),
             Some(Spot::Act(act)) => self.act(act),
             Some(Spot::Key(_)) | None => {}
         }
@@ -904,6 +910,11 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         WM_LBUTTONDOWN => {
             if let Some(at) = point(h, l) {
                 with(|s| s.click(at));
+                if with(|s| std::mem::take(&mut s.training.pick)) == Some(true) {
+                    redraw();
+                    let answer = training::pick_text(h);
+                    with(|s| s.picked(answer));
+                }
                 if drilling() {
                     unsafe { SetTimer(h, TIMER_DRILL, 250, None) };
                 }
