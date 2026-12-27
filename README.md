@@ -139,6 +139,12 @@ Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : roue des 
 - `exercices.txt` : la langue des textes d'exercice et, si tu en as choisi un, l'emplacement de ton propre texte. Jamais son contenu.
 - `widget.txt` : la place de la vitesse en direct.
 
+Dans les réglages :
+
+- **Exporter en CSV** crée un dossier « Déclic » suivi de la date, là où tu veux, avec un fichier pour la vitesse, les touches, les enchaînements, les exercices et les mots difficiles. Les mêmes totaux que le journal, à ouvrir dans Excel ou LibreOffice.
+- **Tout effacer** vide le journal et les mots, et supprime les anciennes copies du journal. C'est définitif, et demande un second clic. Tes applications et tes réglages restent, tes exports aussi.
+- **Voir les versions** ouvre la page des versions dans ton navigateur. Déclic ne vérifie rien de lui-même et n'envoie rien.
+
 ## Ce qui est protégé
 
 - **Application non autorisée** (jeux compris) : le clavier n'est pas écouté du tout.
@@ -184,6 +190,8 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\accueil.py` vérifie l'accueil du premier lancement, sans prendre le clavier.
 
+`tests\reel\donnees.py` vérifie l'export, l'effacement et le bouton des versions sur un journal inventé.
+
 `tests\reel\widget.py` vérifie la fenêtre du widget (déplacement, focus, position), sans simuler de touches.
 
 La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
@@ -204,6 +212,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
 | `src/glide.rs` | Glissement de la barre sous la lettre à taper |
+| `src/export.rs` | Export des données en CSV |
 | `src/own.rs` | Ton propre texte : lecture, nettoyage, passages |
 | `src/pace.rs` | Mots difficiles d'un exercice : temps attendu et temps réel |
 | `src/words.rs`, `src/wordbook.rs` | Mots difficiles de tous les jours : suivi et totaux, puis page et accord |

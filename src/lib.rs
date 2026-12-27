@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod day;
 pub mod exercise;
+pub mod export;
 pub mod glide;
 pub mod history;
 pub mod live;

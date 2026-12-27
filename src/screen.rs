@@ -64,6 +64,13 @@ const ROWS: [(&[u32], f32, f32); 4] = [
     (&[0x56, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35], 19.0, 104.0),
 ];
 
+/// Ce que demande la fenêtre de choix de Windows : un texte, ou un dossier où exporter.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
+    Text,
+    Folder,
+}
+
 /// Ce qui est affiché. Sans date, la page suit le jour en cours.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
@@ -139,6 +146,8 @@ struct Screen {
     words: wordbook::Wordbook,
     welcome: welcome::Welcome,
     weekly: weekly::Weekly,
+    /// Une fenêtre de choix à ouvrir, demandée par un clic.
+    pick: Option<Pick>,
     /// Pages voisines, pour les flèches.
     around: [Option<Page>; 2],
     /// Zones actives, en coordonnées de la maquette.
@@ -189,13 +198,17 @@ fn minutes(t: &SYSTEMTIME) -> i64 {
 }
 
 fn local_day(minute: i64) -> i64 {
+    local_minute(minute).div_euclid(1440)
+}
+
+fn local_minute(minute: i64) -> i64 {
     let (y, m, d) = civil(minute.div_euclid(1440));
     let of_day = minute.rem_euclid(1440) as u16;
     let utc = SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDay: d as u16, wHour: of_day / 60, wMinute: of_day % 60, ..Default::default() };
     let mut t = SYSTEMTIME::default();
     match unsafe { SystemTimeToTzSpecificLocalTime(None, &utc, &mut t) } {
-        Ok(()) => minutes(&t).div_euclid(1440),
-        Err(_) => minute.div_euclid(1440),
+        Ok(()) => minutes(&t),
+        Err(_) => minute,
     }
 }
 
@@ -456,6 +469,7 @@ impl Screen {
             self.page = page;
             self.hover = None;
             self.words.sure = false;
+            self.settings.leave();
             self.load();
         }
     }
@@ -484,7 +498,7 @@ impl Screen {
             Some(Spot::App(i)) => self.choose_app(i),
             Some(Spot::KeepApps) => self.keep_apps(),
             // La fenêtre de choix s'ouvre hors d'ici : l'écran doit rester libre pendant ce temps.
-            Some(Spot::PickText) => self.training.pick = true,
+            Some(Spot::PickText) => self.pick = Some(Pick::Text),
             Some(Spot::DropText) => self.set_text(None),
             Some(Spot::Act(act)) => self.act(act),
             Some(Spot::Key(_)) | None => {}
@@ -936,10 +950,13 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         WM_LBUTTONDOWN => {
             if let Some(at) = point(h, l) {
                 with(|s| s.click(at));
-                if with(|s| std::mem::take(&mut s.training.pick)) == Some(true) {
+                if let Some(what) = with(|s| s.pick.take()).flatten() {
                     redraw();
-                    let answer = training::pick_text(h);
-                    with(|s| s.picked(answer));
+                    let answer = training::pick(h, what);
+                    with(|s| match what {
+                        Pick::Text => s.picked(answer),
+                        Pick::Folder => s.export(answer),
+                    });
                 }
                 if drilling() {
                     unsafe { SetTimer(h, TIMER_DRILL, 250, None) };
@@ -1073,7 +1090,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
             error: None, date: String::new(), labels, spots: vec![], hover: None,
-            page: if welcome::needed(folder) { Page::Welcome(1) } else { Page::Today }, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), welcome: Default::default(), weekly: Default::default(), around: [None; 2],
+            page: if welcome::needed(folder) { Page::Welcome(1) } else { Page::Today }, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), welcome: Default::default(), weekly: Default::default(), pick: None, around: [None; 2],
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));

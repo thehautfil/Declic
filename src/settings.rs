@@ -1,9 +1,10 @@
 //! La page Réglages : applications mesurées ou refusées, options de Déclic, dossier des données.
 
-use super::{Align::*, BLANK, EDGE, INK, LEVELS, Page, Pen, RULE, SOFT, Screen, Spot, rect};
+use super::{Align::*, Pick, BLANK, EDGE, INK, LEVELS, Page, Pen, RULE, SOFT, Screen, Spot, rect};
 use crate::system;
-use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}, words::Book};
-use windows::{Win32::{Foundation::*, Graphics::Direct2D::Common::*, UI::WindowsAndMessaging::*}, core::Result};
+use std::path::PathBuf;
+use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}, export, store, words::Book};
+use windows::{Win32::{Foundation::*, Graphics::Direct2D::Common::*, UI::{Shell::ShellExecuteW, WindowsAndMessaging::*}}, core::{Result, w}};
 
 /// Lignes par page de chaque liste.
 const APPS: usize = 5;
@@ -25,6 +26,12 @@ pub enum Act {
     Words,
     AgreeWords,
     EraseWords,
+    /// Page des versions, dans le navigateur.
+    Versions,
+    Export,
+    /// Tout effacer : demander, puis confirmer ou renoncer.
+    Erase,
+    Keep,
 }
 
 #[derive(Default)]
@@ -39,6 +46,20 @@ pub struct Settings {
     running: Option<(bool, bool)>,
     startup: Option<bool>,
     error: Option<String>,
+    /// Bonne nouvelle, à la place de l'erreur.
+    note: Option<String>,
+    /// « Tout effacer » a été cliqué une fois : le second clic efface.
+    sure: bool,
+}
+
+const VERSIONS: windows::core::PCWSTR = w!("https://github.com/thehautfil/Declic/releases");
+
+
+impl Settings {
+    /// En quittant la page : ni message, ni question restée ouverte.
+    pub fn leave(&mut self) {
+        (self.error, self.note, self.sure) = (None, None, false);
+    }
 }
 
 /// Demande son état à la mesure, ou change la pause ou le widget.
@@ -73,7 +94,19 @@ impl Screen {
 
     pub fn act(&mut self, act: Act) {
         self.settings.error = None;
+        self.settings.note = None;
+        let sure = std::mem::take(&mut self.settings.sure);
         match act {
+            Act::Export => {
+                self.pick = Some(Pick::Folder);
+                return;
+            }
+            Act::Erase if sure => return self.erase_all(),
+            Act::Erase => {
+                self.settings.sure = true;
+                return;
+            }
+            Act::Keep => return,
             // Arrêter est immédiat ; allumer passe par l'accord.
             Act::Words if self.words.book.on => {
                 self.edit_words(false, false);
@@ -134,7 +167,54 @@ impl Screen {
                 }
             },
             Act::Folder => crate::open_folder(HWND::default(), &folder),
-            Act::Words | Act::AgreeWords | Act::EraseWords => {}
+            // Déclic n'envoie rien : c'est le navigateur qui ouvre la page.
+            Act::Versions if crate::ESSAI => eprintln!("versions : {}", unsafe { VERSIONS.to_string() }.unwrap_or_default()),
+            Act::Versions => unsafe {
+                ShellExecuteW(None, w!("open"), VERSIONS, None, None, SW_SHOWNORMAL);
+            },
+            Act::Words | Act::AgreeWords | Act::EraseWords | Act::Export | Act::Erase | Act::Keep => {}
+        }
+        self.load_settings();
+    }
+
+    /// Écrit les CSV dans le dossier choisi.
+    pub fn export(&mut self, answer: Result<Option<PathBuf>>) {
+        let parent = match answer {
+            Ok(Some(p)) => p,
+            Ok(None) => return,
+            Err(e) => {
+                self.settings.error = Some(format!("La fenêtre de choix ne s’ouvre pas : {}", e.message()));
+                return;
+            }
+        };
+        let label = |vk: u8| self.labels.get(&vk).filter(|l| !l.is_empty()).cloned().unwrap_or(format!("touche {vk}"));
+        let done = export::files(&self.folder.join("journal.db"), &Book::load(&self.folder), super::local_minute, label)
+            .and_then(|f| export::write(&parent, self.today, &f));
+        match done {
+            Ok(to) => self.settings.note = Some(format!("Exporté dans « {} ».", to.display())),
+            Err(e) => self.settings.error = Some(format!("Export impossible : {e}")),
+        }
+    }
+
+    /// Efface le journal, ses copies et les mots. Les applications et les réglages restent.
+    fn erase_all(&mut self) {
+        unsafe {
+            if let Ok(main) = FindWindowW(crate::NAME, None) {
+                let mut r = 0usize;
+                // La mesure oublie d'abord ce qu'elle n'a pas encore écrit : sinon, elle le remettrait après.
+                if SendMessageTimeoutW(main, crate::MSG_LISTS, WPARAM(crate::FORGET_ALL), LPARAM(0), SMTO_ABORTIFHUNG, 5000, Some(&mut r)).0 == 0 {
+                    self.settings.error = Some("Rien n’est effacé : la mesure ne répond pas. Réessaie dans un instant.".into());
+                    return;
+                }
+            }
+        }
+        let done = store::erase(&self.folder.join("journal.db"));
+        self.edit_words(self.words.book.on, true);
+        self.past = Default::default();
+        self.training = Default::default();
+        match done {
+            Ok(()) => self.settings.note = Some("Tes données sont effacées. Tes applications et tes réglages n’ont pas changé.".into()),
+            Err(e) => self.settings.error = Some(format!("Tout n’est pas effacé : {e}")),
         }
         self.load_settings();
     }
@@ -161,6 +241,8 @@ pub fn draw(p: &mut Pen, s: &Settings, book: &Book, hover: Option<Spot>, spots: 
     p.text(&title, 51.0, 62.0, 1100.0, 42.0, true, Left, INK)?;
     if let Some(e) = &s.error {
         p.text(e, 51.0, 122.0, 1100.0, 15.0, false, Left, 0x9E3208)?;
+    } else if let Some(n) = &s.note {
+        p.text(n, 51.0, 122.0, 1178.0, 15.0, false, Left, SOFT)?;
     }
 
     let turn = |p: &mut Pen, spots: &mut Vec<(D2D_RECT_F, Spot)>, list: usize, y: f32, len: usize, page: usize| -> Result<()> {
@@ -253,11 +335,24 @@ pub fn draw(p: &mut Pen, s: &Settings, book: &Book, hover: Option<Spot>, spots: 
     p.rule(770.0, 558.0, 459.0);
 
     p.text("Tes données", 770.0, 580.0, 300.0, 21.0, true, Left, INK)?;
-    p.text("Elles restent sur ce PC : des totaux, jamais tes phrases.", 770.0, 612.0, 459.0, 15.0, false, Left, SOFT)?;
-    let r = rect(770.0, 644.0, 170.0, 34.0);
-    p.button("Ouvrir le dossier", r, false, on(Act::Folder), true)?;
-    spots.push((r, Spot::Act(Act::Folder)));
-    p.text(concat!("Version ", env!("CARGO_PKG_VERSION")), 770.0, 694.0, 459.0, 15.0, false, Left, SOFT)?;
+    p.text(if s.sure { "Effacer vitesses, touches, exercices et mots ? C’est définitif." } else { "Elles restent sur ce PC : des totaux, jamais tes phrases." }, 770.0, 612.0, 459.0, 15.0, false, Left, SOFT)?;
+    let buttons: &[(&str, f32, Act)] = if s.sure {
+        &[("Oui, tout effacer", 170.0, Act::Erase), ("Annuler", 110.0, Act::Keep)]
+    } else {
+        &[("Ouvrir le dossier", 160.0, Act::Folder), ("Exporter en CSV", 150.0, Act::Export), ("Tout effacer", 125.0, Act::Erase)]
+    };
+    let mut x = 770.0;
+    for (name, w, act) in buttons {
+        let r = rect(x, 644.0, *w, 34.0);
+        p.button(name, r, s.sure && *act == Act::Erase, on(*act), true)?;
+        spots.push((r, Spot::Act(*act)));
+        x += w + 12.0;
+    }
+    p.rule(770.0, 700.0, 459.0);
+    p.text(concat!("Version ", env!("CARGO_PKG_VERSION")), 770.0, 720.0, 300.0, 15.0, false, Left, SOFT)?;
+    let r = rect(1079.0, 712.0, 150.0, 34.0);
+    p.button("Voir les versions", r, false, on(Act::Versions), true)?;
+    spots.push((r, Spot::Act(Act::Versions)));
     Ok(())
 }
 

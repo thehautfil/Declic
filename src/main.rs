@@ -40,6 +40,8 @@ const MSG_FIELD: u32 = WM_APP + 2;
 const MSG_FLUSH: u32 = WM_APP + 3;
 /// L'écran a changé les listes d'applications ou l'option des mots. Paramètre 1 : oublier les mots en mémoire.
 const MSG_LISTS: u32 = WM_APP + 4;
+/// Paramètre de `MSG_LISTS` : oublier aussi les chiffres pas encore écrits, avant d'effacer le journal.
+const FORGET_ALL: usize = 2;
 /// L'écran demande l'état, ou change la pause ou le widget. Rien d'autre ne se commande par message.
 const MSG_STATE: u32 = WM_APP + 5;
 /// Réponse à `MSG_STATE`.
@@ -705,6 +707,12 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         MSG_LISTS => {
             with_app(|a| {
                 if w.0 == 1 {
+                    a.words = None;
+                }
+                if w.0 == FORGET_ALL {
+                    a.forget();
+                    a.totals = Totals::default();
+                    a.live.clear();
                     a.words = None;
                 }
                 a.reload();

@@ -428,6 +428,33 @@ pub fn history(path: &Path, midnights: &[i64], end: i64) -> Result<(history::Raw
     Ok((raw, first))
 }
 
+/// Lignes d'une requête, en texte, pour l'export.
+pub fn rows(path: &Path, sql: &str, columns: c_int) -> Result<Vec<Vec<String>>, String> {
+    let mut out = vec![];
+    if path.exists() {
+        Db::open(path)?.each(sql, &[], |r| out.push((0..columns).map(|i| r.text(i)).collect()))?;
+    }
+    Ok(out)
+}
+
+/// Efface tout le journal, et les copies laissées par les changements de format.
+/// Le contenu est écrasé dans le fichier, pas seulement marqué comme libre.
+pub fn erase(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        let db = Db::open(path)?;
+        db.exec("PRAGMA secure_delete=ON")?;
+        transaction(&db, || db.exec("DELETE FROM minutes; DELETE FROM key_days; DELETE FROM pair_days; DELETE FROM exercises; DELETE FROM exercise_spots; DELETE FROM goals;"))?;
+        db.exec("VACUUM")?;
+    }
+    for f in path.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        if name.starts_with("journal.ancien") && name.ends_with(".db") {
+            std::fs::remove_file(f.path()).map_err(|e| format!("{name} : {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 // ---- Exercices et objectifs : tables à part, jamais lues par la journée ni par l'historique.
 
 /// Jours de frappe normale et d'exercices pris en compte.
@@ -598,6 +625,33 @@ mod tests {
     fn day(path: &Path, midnight: i64) -> Result<Raw, String> {
         let range = Range { day: 20_812, start: midnight, end: midnight + 1440, clock: midnight };
         super::day(path, &range, false, &mut Past::default())
+    }
+
+    #[test]
+    fn tout_effacer() {
+        let d = folder("effacer");
+        let path = d.join("journal.db");
+        erase(&path).unwrap();
+        assert!(!path.exists(), "rien à effacer, rien de créé");
+        raw_db(&path).exec(V1).unwrap();
+        let mut t = Totals::default();
+        t.minutes.insert((10, "application-secrete.exe".into()), Volume { keys: 5, words: 1, corrections: 0, active_ms: 900 });
+        save(&path, &t).unwrap();
+        save_exercise(&path, 1000, &record(300, 10)).unwrap();
+        std::fs::write(d.join("journal.ancien-2.db"), "x").unwrap();
+        std::fs::write(d.join("applications.txt"), "x").unwrap();
+        erase(&path).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(left, ["applications.txt", "journal.db"], "les copies partent, les réglages restent");
+        assert_eq!(since(&path, 0), Ok((0, 0, 0)));
+        for table in ["key_days", "pair_days", "exercises", "exercise_spots", "goals"] {
+            assert_eq!(raw_db(&path).one(&format!("SELECT count(*) FROM {table}")).unwrap(), 0, "{table}");
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(19).any(|w| w == b"application-secrete"), "illisible aussi dans le fichier");
+        save(&path, &t).unwrap();
+        assert_eq!(since(&path, 0), Ok((5, 1, 900)), "la mesure peut reprendre");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

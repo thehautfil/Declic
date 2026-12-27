@@ -1,6 +1,6 @@
 //! Les pages d'entraînement de l'écran : choix, trois exercices, résultat et objectif.
 
-use super::{Align::*, BAR, BLANK, BLANK_INK, EDGE, INK, LEVELS, Page, Pen, SOFT, Screen, Spot, board, rect};
+use super::{Align::*, BAR, BLANK, BLANK_INK, EDGE, INK, LEVELS, Page, Pen, Pick, SOFT, Screen, Spot, board, rect};
 use declic::{
     glide::Glide,
     own,
@@ -39,8 +39,6 @@ pub struct Training {
     /// Son propre texte : l'emplacement du fichier, jamais son contenu.
     text: Option<PathBuf>,
     text_error: Option<String>,
-    /// Le bouton pour choisir le fichier vient d'être cliqué.
-    pub pick: bool,
     /// Dernière touche enfoncée : heure et code.
     down: (u64, u8),
     /// Dernière touche fausse, pour la montrer dans les mots difficiles.
@@ -78,8 +76,8 @@ unsafe fn windows_dialog() -> Result<IFileOpenDialog> {
     }
 }
 
-/// Demande un fichier de texte. `Ok(None)` : annulé.
-pub fn pick_text(owner: HWND) -> Result<Option<PathBuf>> {
+/// Demande un fichier de texte ou un dossier. `Ok(None)` : annulé.
+pub fn pick(owner: HWND, what: Pick) -> Result<Option<PathBuf>> {
     unsafe {
         // Déjà fait la fois d'avant : sans conséquence.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -87,10 +85,16 @@ pub fn pick_text(owner: HWND) -> Result<Option<PathBuf>> {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         #[cfg(feature = "essai")]
         let d = if std::env::var_os("DECLIC_ESSAI_CHOIX").is_some() { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? } else { windows_dialog()? };
-        d.SetTitle(w!("Choisis ton texte"))?;
-        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Textes (*.txt, *.md)"), pszSpec: w!("*.txt;*.md") }])?;
         // Le choix ne s'ajoute pas aux documents récents de Windows.
-        d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT)?;
+        let options = d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT;
+        if what == Pick::Text {
+            d.SetTitle(w!("Choisis ton texte"))?;
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Textes (*.txt, *.md)"), pszSpec: w!("*.txt;*.md") }])?;
+            d.SetOptions(options | FOS_FILEMUSTEXIST)?;
+        } else {
+            d.SetTitle(w!("Où exporter tes données ?"))?;
+            d.SetOptions(options | FOS_PICKFOLDERS)?;
+        }
         match d.Show(owner) {
             Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
             shown => shown?,
