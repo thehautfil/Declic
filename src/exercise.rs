@@ -368,12 +368,13 @@ pub struct Session {
 }
 
 impl Session {
-    /// Exercice sur les passages d'un fichier : dans l'ordre, à partir d'un endroit au hasard si le texte est long.
+    /// Exercice sur les passages d'un fichier : dans l'ordre, à partir d'un endroit au hasard
+    /// si le texte est long. Un texte court recommence, pour tenir trois minutes.
     pub fn own(name: &str, passages: &[String], layout: Layout, seed: u64) -> Session {
         let long = passages.iter().map(|p| p.chars().count()).sum::<usize>() > TEXT_LEN;
         let start = if long { seed as usize % passages.len() } else { 0 };
         let (mut text, mut quotes) = (vec![], vec![]);
-        for p in passages[start..].iter().chain(&passages[..start]) {
+        for p in passages.iter().cycle().skip(start) {
             if text.len() >= TEXT_LEN {
                 break;
             }
@@ -663,7 +664,7 @@ mod tests {
     #[test]
     fn son_propre_texte() {
         let mut s = Session::own("notes.txt", &["ab 12 ab".into(), "ba".into()], layout(), 7);
-        assert_eq!((s.text.iter().collect::<String>().as_str(), s.quotes.len()), ("ab 12 ab ba", 2));
+        assert_eq!((s.text[..23].iter().collect::<String>().as_str(), s.text.len() >= TEXT_LEN), ("ab 12 ab ba ab 12 ab ba", true));
         let end = write(&mut s, "ab 12 ab b", 0, 100);
         let r = s.record();
         let n = |c: char| r.spots.get(&Spot::key(layout()[&c].1)).copied().unwrap_or_default().count;

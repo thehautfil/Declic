@@ -57,7 +57,8 @@ fn saved(folder: &Path) -> (Lang, Option<PathBuf>) {
     (lang, s.lines().find_map(|l| l.strip_prefix("texte = ")).map(|p| p.trim().into()))
 }
 
-/// Fenêtre de Windows elle-même : certains gestionnaires de fichiers la remplacent par la leur, que l'essai ne sait pas piloter.
+/// Fenêtre de Windows elle-même : certains gestionnaires de fichiers la remplacent par la leur, que l'essai ne sait pas piloter
+/// (`DECLIC_ESSAI_CHOIX` la garde).
 #[cfg(feature = "essai")]
 unsafe fn windows_dialog() -> Result<IFileOpenDialog> {
     use windows::{Win32::System::LibraryLoader::*, core::{GUID, HRESULT, s}};
@@ -78,7 +79,7 @@ pub fn pick_text(owner: HWND) -> Result<Option<PathBuf>> {
         #[cfg(not(feature = "essai"))]
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         #[cfg(feature = "essai")]
-        let d = windows_dialog()?;
+        let d = if std::env::var_os("DECLIC_ESSAI_CHOIX").is_some() { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? } else { windows_dialog()? };
         d.SetTitle(w!("Choisis ton texte"))?;
         d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Textes (*.txt, *.md)"), pszSpec: w!("*.txt;*.md") }])?;
         // Le choix ne s'ajoute pas aux documents récents de Windows.
