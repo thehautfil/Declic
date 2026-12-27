@@ -114,6 +114,11 @@ for name, folder in cases.items():
         win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_LEFT, 0); time.sleep(.25); shot(h, tmp / "mois-avant.png")
         win32gui.SetWindowPos(h, 0, 0, 0, 820, 540, win32con.SWP_NOMOVE | win32con.SWP_NOZORDER); click(1088, 47, "petite")
     if name == "an": click(1088, 47, "un-an")
+    # Depuis l'historique, « Ta semaine » est le dernier bouton à gauche.
+    if name in ("premier-jour", "vide", "trois-jours", "mois", "an"):
+        if name == "mois": win32gui.SetWindowPos(h, 0, 0, 0, 1280, 820, win32con.SWP_NOMOVE | win32con.SWP_NOZORDER)
+        click(921, 47, "ta-semaine")
+        win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_LEFT, 0); time.sleep(.25); shot(h, tmp / f"{name}-semaine-avant.png")
     m, cpu = win32process.GetProcessMemoryInfo(p._handle), win32process.GetProcessTimes(p._handle)
     print(f"{name:13} ouverte en {ready * 1000:.0f} ms, RAM {m['WorkingSetSize'] / 1e6:.0f} Mo, privée {m['PagefileUsage'] / 1e6:.0f} Mo, "
           f"CPU total {(cpu['KernelTime'] + cpu['UserTime']) / 1e4:.0f} ms")

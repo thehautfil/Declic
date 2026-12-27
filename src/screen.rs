@@ -5,6 +5,8 @@
 mod settings;
 #[path = "training.rs"]
 mod training;
+#[path = "weekly.rs"]
+mod weekly;
 #[path = "welcome.rs"]
 mod welcome;
 #[path = "wordbook.rs"]
@@ -66,6 +68,8 @@ enum Page {
     Today,
     Day(i64),
     History { year: bool, end: Option<i64> },
+    /// Semaine commençant ce lundi ; sans date, la dernière.
+    Week(Option<i64>),
     /// Choix d'un exercice, exercice en cours, puis résultat.
     Train,
     Drill,
@@ -129,6 +133,7 @@ struct Screen {
     settings: settings::Settings,
     words: wordbook::Wordbook,
     welcome: welcome::Welcome,
+    weekly: weekly::Weekly,
     /// Pages voisines, pour les flèches.
     around: [Option<Page>; 2],
     /// Zones actives, en coordonnées de la maquette.
@@ -355,6 +360,10 @@ impl Screen {
         let today = self.today;
         let day = match self.page {
             Page::History { year, end } => return self.load_history(year, end.unwrap_or(today)),
+            Page::Week(monday) => {
+                self.error = None;
+                return self.load_week(monday);
+            }
             // Rien à relire pendant l'exercice.
             Page::Drill => return,
             Page::Train | Page::Result => {
@@ -459,7 +468,12 @@ impl Screen {
                 });
             }
             Some(Spot::Start(drill)) => self.start(drill),
-            Some(Spot::NextGoal) => self.next_goal(),
+            Some(Spot::NextGoal) => {
+                self.next_goal();
+                if matches!(self.page, Page::Week(_)) {
+                    self.load();
+                }
+            }
             Some(Spot::Speak(lang)) => self.speak(lang),
             Some(Spot::App(i)) => self.choose_app(i),
             Some(Spot::KeepApps) => self.keep_apps(),
@@ -514,6 +528,7 @@ impl Screen {
             p.button(name, r, false, to.is_some_and(on), to.is_some())?;
             self.spots.extend(to.map(|s| (r, s)));
         }
+        let week = matches!(self.page, Page::Week(_));
         let shown = match self.page { Page::History { year, .. } => Some(year), _ => None };
         let mut left = 1229.0;
         if self.page == Page::Today {
@@ -529,9 +544,10 @@ impl Screen {
             ("Historique", 100.0, Page::History { year: false, end: None }, false),
             ("S’entraîner", 104.0, Page::Train, false),
             ("Tes mots", 90.0, Page::Words, false),
+            ("Ta semaine", 100.0, Page::Week(None), matches!(self.page, Page::Week(_))),
         ] {
             // Le jour même, un seul bouton ; dans l'historique, le choix de la période.
-            if match name { "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some() || training, "S’entraîner" => !matches!(self.page, Page::Today | Page::Words), "Tes mots" => self.page != Page::Today || !self.words.book.on, _ => shown.is_none() } {
+            if match name { "Ta semaine" => shown.is_none() && !week && self.page != Page::Today, "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some() || training || week, "S’entraîner" => !matches!(self.page, Page::Today | Page::Words), "Tes mots" => self.page != Page::Today || !self.words.book.on, _ => shown.is_none() && !week } {
                 continue;
             }
             left -= w;
@@ -547,6 +563,7 @@ impl Screen {
             return draw_history(&mut p, &self.history, self.hover, &mut self.spots, &self.labels);
         }
         match self.page {
+            Page::Week(_) => return weekly::draw(&mut p, &self.weekly, &self.training, self.today, self.hover, &mut self.spots, &self.labels),
             Page::Train => return training::draw_choice(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
             Page::Settings => return settings::draw(&mut p, &self.settings, &self.words.book, self.hover, &mut self.spots),
             Page::Words => return wordbook::draw(&mut p, &self.words, self.hover, &mut self.spots),
@@ -1011,7 +1028,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
             error: None, date: String::new(), labels, spots: vec![], hover: None,
-            page: if welcome::needed(folder) { Page::Welcome(1) } else { Page::Today }, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), welcome: Default::default(), around: [None; 2],
+            page: if welcome::needed(folder) { Page::Welcome(1) } else { Page::Today }, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), welcome: Default::default(), weekly: Default::default(), around: [None; 2],
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));

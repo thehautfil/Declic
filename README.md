@@ -104,6 +104,12 @@ Le bouton **Historique** montre ta vitesse jour par jour sur 30 jours, ou semain
 - Un jour de moins d'une minute d'écriture reste consultable, mais n'a pas de point sur la courbe.
 - Sur un jour passé, le clavier montre les temps de ce jour-là. Aujourd'hui, il montre les temps depuis le début.
 
+## Ta semaine
+
+Le bouton **Ta semaine** résume la semaine en une phrase : ta vitesse comparée à la semaine d'avant, tes sept jours, tes mots et ton temps d'écriture. Une semaine en cours est comparée aux mêmes jours de la précédente. Le lundi, c'est la semaine finie qui s'affiche. Les flèches `‹` `›` remontent le temps.
+
+À côté, **un seul conseil**, avec un bouton pour le suivre : ton objectif en cours s'il y en a un, sinon la touche ou l'enchaînement qui résiste le plus. Déclic ne t'envoie pas de notification.
+
 ## Les réglages
 
 ![La page Réglages, avec des données d'exemple](assets/reglages.png)
@@ -191,6 +197,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/field.rs` | Lecture du champ actif auprès de Windows |
 | `src/stats.rs`, `src/store.rs` | Totaux et journal |
 | `src/day.rs`, `src/history.rs` | Contenu d'une journée et de l'historique |
+| `src/week.rs`, `src/weekly.rs` | Bilan de la semaine : contenu et page |
 | `src/screen.rs` | Dessin de l'écran et navigation |
 | `src/welcome.rs` | Accueil du premier lancement |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |

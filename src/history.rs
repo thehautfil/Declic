@@ -13,7 +13,7 @@ pub const YEAR: i64 = 52 * 7;
 /// En dessous, la vitesse d'un jour est trop fragile pour la courbe.
 const MIN_POINT_MS: u64 = 60_000;
 /// En dessous, une période ne se compare pas à une autre.
-const MIN_COMPARE_MS: u64 = 3 * 60_000;
+pub(crate) const MIN_COMPARE_MS: u64 = 3 * 60_000;
 /// Un écart plus petit n'est que du hasard.
 const MIN_CHANGE: f64 = 0.05;
 const MIN_CHANGE_MS: i64 = 5;
@@ -95,16 +95,16 @@ pub fn axis(min: u64, max: u64) -> (u64, u64, u64) {
     (0, max.max(1), max.max(1))
 }
 
-fn sum<'a>(days: impl IntoIterator<Item = &'a Sum>) -> Sum {
+pub(crate) fn sum<'a>(days: impl IntoIterator<Item = &'a Sum>) -> Sum {
     days.into_iter().fold(Sum::default(), |a, d| Sum { keys: a.keys + d.keys, words: a.words + d.words, ms: a.ms + d.ms })
 }
 
 /// Lundi = 0. Le 1er janvier 1970 était un jeudi.
-fn weekday(day: i64) -> i64 {
+pub(crate) fn weekday(day: i64) -> i64 {
     (day + 3).rem_euclid(7)
 }
 
-fn trends(details: &[Detail]) -> (Vec<Trend>, Vec<Trend>, bool) {
+pub(crate) fn trends(details: &[Detail]) -> (Vec<Trend>, Vec<Trend>, bool) {
     let mean = |d: &Detail| d.ms as f64 / d.count as f64;
     let usable = || details.iter().filter(|d| d.count >= MIN_KEY_COUNT);
     // Une touche se compare aux touches, un enchaînement aux enchaînements.

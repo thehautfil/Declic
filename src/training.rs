@@ -219,7 +219,7 @@ impl Screen {
     }
 }
 
-fn capital(s: &str) -> String {
+pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
@@ -231,7 +231,7 @@ fn name(t: &Target, labels: &HashMap<u8, String>) -> String {
 impl Pen<'_> {
     /// Texte sur plusieurs lignes ; renvoie sa hauteur.
     #[allow(clippy::too_many_arguments)]
-    fn flow(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) -> Result<f32> {
+    pub fn flow(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) -> Result<f32> {
         self.text(s, x, y, w, size, bold, Left, c)?;
         let f = self.ui.format(size, bold, Left)?;
         let s: Vec<u16> = s.encode_utf16().collect();
@@ -279,6 +279,13 @@ impl Pen<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Training {
+    /// L'objectif demande une touche absente des textes choisis.
+    pub fn away(&self) -> bool {
+        self.lang == Lang::English && self.data.goal.as_ref().is_some_and(|g| !self.reach.contains(&g.spot))
     }
 }
 
@@ -566,7 +573,7 @@ pub fn draw_goal(p: &mut Pen, t: &Training, x: f32, hover: Option<Spot>, spots: 
         (_, true, false) => format!("Dans ta frappe de tous les jours : {}\u{a0}ms.", d.everyday.mean()),
         _ => "Pas encore assez de détail dans ta frappe de tous les jours pour le confirmer.".into(),
     };
-    let away = t.lang == Lang::English && !t.reach.contains(&g.spot) && !d.reached;
+    let away = t.away() && !d.reached;
     let note = if away { "Les textes en anglais ne travaillent pas cet objectif : passe en français, ou change-le.".into() } else if t.no_other { "Aucune autre touche ne te freine nettement pour l’instant.".into() } else if d.reached { format!("Objectif atteint ! {proof}") } else { proof };
     p.text(&note, x, y, w, 15.0, d.reached, Left, if d.reached { INK } else { SOFT })?;
     // « Changer » en petit, en haut ; la grande touche sert à avancer.
