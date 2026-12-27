@@ -6,9 +6,22 @@ use std::path::PathBuf;
 use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}, export, keymap, store, words::Book};
 use windows::{Win32::{Foundation::*, Graphics::Direct2D::Common::*, UI::{Shell::ShellExecuteW, WindowsAndMessaging::*}}, core::{Result, w}};
 
-/// Lignes par page de chaque liste.
-const APPS: usize = 5;
-const REFUSED: usize = 3;
+/// Colonne de gauche : haut et bas des deux listes, hauteur d'une ligne de chacune, et du titre des refusées.
+const TOP: f32 = 208.0;
+const BOTTOM: f32 = 736.0;
+const APP: f32 = 62.0;
+const REFUSED: f32 = 46.0;
+const HEAD: f32 = 80.0;
+
+/// Lignes par page de chaque liste, et haut des refusées. Les applications prennent la place libre ;
+/// jusqu'à trois refusées restent visibles en dessous.
+fn pages(apps: usize, refused: usize) -> ([usize; 2], f32) {
+    let below = if refused == 0 { 0.0 } else { HEAD + refused.min(3) as f32 * REFUSED };
+    let lines = ((BOTTOM - TOP - below) / APP) as usize;
+    // Sans application, l'explication prend la place de deux lignes.
+    let y = TOP + if apps == 0 { 2 } else { apps.min(lines) } as f32 * APP;
+    ([lines, ((BOTTOM - y - HEAD) / REFUSED).max(1.0) as usize], y)
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -87,7 +100,8 @@ impl Screen {
         s.offers = !offers.off;
         s.running = ask(0);
         s.startup = system::startup(&self.folder);
-        for (from, (len, page)) in s.from.iter_mut().zip([(s.apps.len(), APPS), (s.refused.len(), REFUSED)]) {
+        let (page, _) = pages(s.apps.len(), s.refused.len());
+        for (from, (len, page)) in s.from.iter_mut().zip([(s.apps.len(), page[0]), (s.refused.len(), page[1])]) {
             *from = (*from).min(len.saturating_sub(1) / page * page);
         }
     }
@@ -156,7 +170,8 @@ impl Screen {
             },
             Act::Offer => edit(&|_, o| o.off = !o.off),
             Act::Turn(list, next) => {
-                let (from, page) = (&mut self.settings.from[list], [APPS, REFUSED][list]);
+                let page = pages(self.settings.apps.len(), self.settings.refused.len()).0[list];
+                let from = &mut self.settings.from[list];
                 *from = if next { *from + page } else { from.saturating_sub(page) };
             }
             Act::Widget => { ask(crate::CMD_WIDGET); }
@@ -265,9 +280,11 @@ pub fn draw(p: &mut Pen, s: &Settings, book: &Book, hover: Option<Spot>, spots: 
         Ok(())
     };
 
+    let ([apps, refused], under) = pages(s.apps.len(), s.refused.len());
+
     // Applications mesurées
     p.text("Tes applications", 51.0, 167.0, 300.0, 21.0, true, Left, INK)?;
-    turn(p, spots, 0, 168.0, s.apps.len(), APPS)?;
+    turn(p, spots, 0, 168.0, s.apps.len(), apps)?;
     if s.apps.is_empty() {
         p.rule(51.0, 208.0, 640.0);
         let help = if s.offers {
@@ -279,8 +296,8 @@ pub fn draw(p: &mut Pen, s: &Settings, book: &Book, hover: Option<Spot>, spots: 
     } else {
         p.text("Détail par touche", 443.0, 172.0, 160.0, 15.0, false, Center, SOFT)?;
     }
-    for (row, (i, (exe, verdict))) in s.apps.iter().enumerate().skip(s.from[0]).take(APPS).enumerate() {
-        let y = 208.0 + row as f32 * 62.0;
+    for (row, (i, (exe, verdict))) in s.apps.iter().enumerate().skip(s.from[0]).take(apps).enumerate() {
+        let y = TOP + row as f32 * APP;
         let forced = policy::forced_counts(exe);
         p.rule(51.0, y, 640.0);
         p.text(&short(exe), 51.0, y + 10.0, 380.0, 17.0, true, Left, INK)?;
@@ -302,12 +319,12 @@ pub fn draw(p: &mut Pen, s: &Settings, book: &Book, hover: Option<Spot>, spots: 
 
     // Refusées
     if !s.refused.is_empty() {
-        p.rule(51.0, 518.0, 640.0);
-        p.text("Refusées", 51.0, 536.0, 300.0, 21.0, true, Left, INK)?;
-        turn(p, spots, 1, 537.0, s.refused.len(), REFUSED)?;
-        p.text("Déclic ne les mesure pas, et ne les proposera plus.", 51.0, 568.0, 500.0, 15.0, false, Left, SOFT)?;
-        for (row, (i, exe)) in s.refused.iter().enumerate().skip(s.from[1]).take(REFUSED).enumerate() {
-            let y = 598.0 + row as f32 * 46.0;
+        p.rule(51.0, under, 640.0);
+        p.text("Refusées", 51.0, under + 18.0, 300.0, 21.0, true, Left, INK)?;
+        turn(p, spots, 1, under + 19.0, s.refused.len(), refused)?;
+        p.text("Déclic ne les mesure pas, et ne les proposera plus.", 51.0, under + 50.0, 500.0, 15.0, false, Left, SOFT)?;
+        for (row, (i, exe)) in s.refused.iter().enumerate().skip(s.from[1]).take(refused).enumerate() {
+            let y = under + HEAD + row as f32 * REFUSED;
             p.rule(51.0, y, 640.0);
             p.text(&short(exe), 51.0, y + 12.0, 500.0, 17.0, true, Left, INK)?;
             let r = rect(591.0, y + 9.0, 100.0, 28.0);
@@ -381,4 +398,22 @@ pub fn gear(p: &Pen, r: D2D_RECT_F, lit: bool) {
     }
     p.dot(D2D_POINT_2F { x, y }, 6.2, INK);
     p.dot(D2D_POINT_2F { x, y }, 2.6, LEVELS[0].0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listes_dans_la_place_libre() {
+        assert_eq!(pages(6, 0).0[0], 8, "six applications, aucune refusée : une seule page");
+        assert_eq!(pages(9, 4), ([5, 3], 518.0));
+        for apps in 0..30 {
+            for refused in 0..30 {
+                let ([a, r], y) = pages(apps, refused);
+                assert!(a >= 5 && y + if refused == 0 { 0.0 } else { HEAD + refused.min(r) as f32 * REFUSED } <= BOTTOM);
+                assert!(r >= refused.min(3).max(1), "jamais une page de zéro ligne");
+            }
+        }
+    }
 }
