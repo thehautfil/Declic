@@ -64,9 +64,11 @@ Clic droit sur le « D » → **Afficher ma vitesse en direct** : une petite tou
 
 Le bouton **S'entraîner** propose trois exercices de 3 minutes. Le temps s'arrête quand tu t'arrêtes, et `Échap` termine l'exercice.
 
-- **Mots difficiles** : un mot à la fois, choisi pour tes touches lentes ou souvent ratées. Un mot raté revient un peu plus loin.
+- **Mots difficiles** : un mot à la fois, choisi pour tes touches lentes ou souvent ratées. Un mot raté ou hésitant revient un peu plus loin.
 - **Enchaînements** : des suites de mots qui répètent tes enchaînements lents, y compris d'un mot au suivant. Le clavier montre la prochaine touche.
 - **Citations** : de grands auteurs du domaine public, à recopier librement.
+
+**Les mots qui t'ont résisté** apparaissent à la fin de l'exercice. Déclic connaît ton temps habituel pour chaque enchaînement de lettres, donc le temps qu'un mot devrait te prendre. S'il est nettement plus long, ce ne sont pas tes doigts qui bloquent, c'est le mot. Un mot n'est cité que si la lenteur ou la faute se répète, et la pause avant le mot n'est jamais comptée. Cette liste n'est pas enregistrée.
 
 **L'objectif**, sur l'écran « Aujourd'hui », porte sur une seule touche ou un seul enchaînement à la fois : « Le ù sous 230 ms ». Un **bilan** de 3 minutes, qui passe toutes les lettres en revue, choisit le premier. Une fois l'objectif atteint, Déclic propose le suivant.
 
@@ -171,6 +173,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/screen.rs` | Dessin de l'écran et navigation |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
+| `src/pace.rs` | Mots difficiles : temps attendu et temps réel |
 | `assets/mots.txt`, `assets/citations.txt` | Textes des exercices |
 | `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |
 | `src/main.rs` | Écoute du clavier, icône et menu |

@@ -3,6 +3,7 @@
 use super::{Align::*, BAR, BLANK, BLANK_INK, EDGE, INK, LEVELS, Page, Pen, SOFT, Screen, Spot, board, rect};
 use declic::{
     exercise::{self, Drill, LENGTH_MS, Layout, Mark, Quote, Record, Session, Spot as Target, Tallies},
+    pace::Hard,
     store,
 };
 use std::collections::HashMap;
@@ -23,6 +24,8 @@ pub struct Training {
     pub session: Option<Session>,
     /// Dernier exercice terminé, et vitesse du précédent de la même sorte.
     result: Option<(Record, Option<u64>)>,
+    /// Mots qui ont résisté pendant cet exercice. Jamais écrits dans le journal.
+    hard: Vec<Hard>,
     /// Exercices pas encore écrits dans le journal : (jour, exercice).
     unsaved: Vec<(i64, Record)>,
     /// Objectif gardé faute d'une autre difficulté nette.
@@ -98,7 +101,9 @@ impl Screen {
             t.layout = layout(unsafe { GetKeyboardLayout(0) });
         }
         let needs = exercise::needs(&t.data.daily, &t.data.drills);
-        t.session = Some(Session::new(drill, &needs, t.layout.clone(), now()));
+        let mut s = Session::new(drill, &needs, t.layout.clone(), now());
+        s.past = t.data.drills.clone();
+        t.session = Some(s);
         t.slip = false;
         t.no_other = false;
         self.page = Page::Drill;
@@ -114,6 +119,9 @@ impl Screen {
         self.today = crate::local_day();
         if s.worth_keeping() {
             let r = s.record();
+            self.training.hard = s.hard();
+            #[cfg(feature = "essai")]
+            self.training.hard.iter().for_each(|h| eprintln!("difficile {} {h:?}", h.word));
             let before = self.training.data.last.iter().find(|l| l.0 == r.drill as u8).map(|l| l.1);
             self.training.unsaved.push((self.today, r.clone()));
             self.training.result = Some((r, before));
@@ -386,7 +394,7 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
     p.text(title, 51.0, 62.0, 900.0, 42.0, true, Left, INK)?;
     let list = |pair| exercise::worst(&needs, pair, 3).iter().map(|s| name(s, labels)).collect::<Vec<_>>();
     for (i, (drill, what, aim, none)) in [
-        (Drill::Words, "Un mot à la fois, choisi pour tes touches lentes. Un mot raté revient un peu plus loin.", list(false), "Des mots variés, tant que tes touches lentes ne sont pas connues."),
+        (Drill::Words, "Un mot à la fois, choisi pour tes touches lentes. Un mot raté ou hésitant revient un peu plus loin.", list(false), "Des mots variés, tant que tes touches lentes ne sont pas connues."),
         (Drill::Links, "Des suites de mots qui répètent tes enchaînements lents, y compris d’un mot au suivant. Le clavier te guide.", list(true), "Des mots variés, pour repérer tes enchaînements lents."),
         (Drill::Quotes, "Tu recopies de grands auteurs, sans aide et à ton rythme. Tu peux corriger tes fautes.", vec![], "Pour mettre tes progrès à l’épreuve."),
     ].into_iter().enumerate() {
@@ -415,6 +423,29 @@ fn start_button(p: &mut Pen, s: &str, r: D2D_RECT_F, drill: Drill, main: bool, h
     Ok(())
 }
 
+/// Les mots qui ont résisté, et où.
+fn draw_hard(p: &mut Pen, hard: &[Hard]) -> Result<()> {
+    p.text("Les mots qui t’ont résisté", 51.0, 193.0, 370.0, 21.0, true, Left, INK)?;
+    if hard.is_empty() {
+        p.rule(51.0, 231.0, 370.0);
+        p.flow("Aucun mot ne t’a freiné plus d’une fois.", 51.0, 243.0, 370.0, 17.0, false, SOFT)?;
+    }
+    for (i, h) in hard.iter().take(5).enumerate() {
+        let y = 231.0 + i as f32 * 70.0;
+        p.rule(51.0, y, 370.0);
+        p.text(&capital(&h.word), 51.0, y + 10.0, 220.0, 19.0, true, Left, INK)?;
+        if h.slower > 0 {
+            p.text(&format!("{}\u{a0}% plus lent", h.slower), 241.0, y + 12.0, 180.0, 17.0, false, Right, SOFT)?;
+        }
+        let place = h.after.map(|n| format!("bloque après «\u{a0}{}\u{a0}»", h.word.chars().take(n).collect::<String>()));
+        let missed = (h.missed > 0).then(|| format!("raté {} fois sur {}", h.missed, h.seen));
+        let detail: Vec<String> = place.into_iter().chain(missed).collect();
+        let detail = if detail.is_empty() { "sur tout le mot".into() } else { detail.join(", ") };
+        p.text(&capital(&detail), 51.0, y + 38.0, 370.0, 15.0, false, Left, SOFT)?;
+    }
+    Ok(())
+}
+
 /// Résultat de l'exercice.
 pub fn draw_result(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut Vec<(D2D_RECT_F, Spot)>, labels: &HashMap<u8, String>) -> Result<()> {
     let Some((r, before)) = &t.result else { return Ok(()) };
@@ -428,21 +459,22 @@ pub fn draw_result(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
     };
     p.text(&compared, 51.0, 122.0, 1100.0, 19.0, false, Left, SOFT)?;
 
-    p.text("Ce qui t’a freiné", 51.0, 193.0, 500.0, 21.0, true, Left, INK)?;
+    draw_hard(p, &t.hard)?;
+    p.text("Tes touches lentes", 455.0, 193.0, 370.0, 21.0, true, Left, INK)?;
     let needs = exercise::needs(&Tallies::new(), &r.spots);
     let mut rows = exercise::worst(&needs, false, 4);
     rows.extend(exercise::worst(&needs, true, 4));
     if rows.is_empty() {
-        p.rule(51.0, 231.0, 600.0);
-        p.text("Rien de net sur cet exercice.", 51.0, 243.0, 600.0, 17.0, false, Left, SOFT)?;
+        p.rule(455.0, 231.0, 370.0);
+        p.text("Rien de net sur cet exercice.", 455.0, 243.0, 370.0, 17.0, false, Left, SOFT)?;
     }
     for (i, s) in rows.iter().enumerate() {
         let y = 231.0 + i as f32 * 44.0;
         let v = r.spots.get(s).copied().unwrap_or_default();
-        p.rule(51.0, y, 600.0);
-        p.text(&capital(&name(s, labels)), 51.0, y + 10.0, 260.0, 17.0, true, Left, INK)?;
+        p.rule(455.0, y, 370.0);
+        p.text(&capital(&name(s, labels)), 455.0, y + 10.0, 200.0, 17.0, true, Left, INK)?;
         let faults = match v.errors { 0 => String::new(), 1 => ", 1 faute".into(), n => format!(", {n} fautes") };
-        p.text(&format!("{}\u{a0}ms{faults}", v.mean()), 351.0, y + 10.0, 300.0, 17.0, false, Right, SOFT)?;
+        p.text(&format!("{}\u{a0}ms{faults}", v.mean()), 645.0, y + 10.0, 180.0, 17.0, false, Right, SOFT)?;
     }
     draw_goal(p, t, 859.0, hover, spots, labels)?;
     start_button(p, "Recommencer", rect(51.0, 640.0, 200.0, 46.0), r.drill, false, hover, spots)?;

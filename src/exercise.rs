@@ -3,7 +3,7 @@
 //!
 //! Le texte est connu d'avance : seuls des totaux par touche et par enchaînement en sortent.
 
-use crate::{day::{MIN_KEY_COUNT, key_name}, stats::{MAX_GAP_MS, MAX_REACH_MS, wpm}};
+use crate::{day::{MIN_KEY_COUNT, key_name}, pace::{self, Hard, Pass, Step}, stats::{MAX_GAP_MS, MAX_REACH_MS, wpm}};
 use std::collections::HashMap;
 
 pub const WORDS: &str = include_str!("../assets/mots.txt");
@@ -296,6 +296,10 @@ pub struct Session {
     pub quotes: Vec<Quote>,
     layout: Layout,
     spots: Tallies,
+    /// Frappes à l'intérieur des mots, dans l'ordre du texte.
+    steps: Vec<Step>,
+    /// Exercices passés, pour connaître les temps habituels.
+    pub past: Tallies,
     /// Dernière touche : heure, et code si elle était juste. `None` après une erreur ou une correction.
     last: Option<(u64, Option<u8>)>,
     /// Dernière lettre avant l'espace, et heure : pour le passage d'un mot à l'autre.
@@ -328,7 +332,7 @@ impl Session {
             compose(drill, needs, &layout, &mut dice).join(" ").chars().collect()
         };
         Session {
-            drill, missed: vec![false; text.len()], text, marks: vec![], quotes, layout, spots: Tallies::new(),
+            drill, missed: vec![false; text.len()], text, marks: vec![], quotes, layout, spots: Tallies::new(), steps: vec![], past: Tallies::new(),
             last: None, before_space: None, active: 0, spent: 0, done: false,
         }
     }
@@ -374,6 +378,37 @@ impl Session {
         }
     }
 
+    /// Garde le temps d'une frappe à l'intérieur d'un mot. Une hésitation compte, plafonnée ; une pause, non.
+    fn step(&mut self, vk: u8, gap: Option<u64>) {
+        let at = self.at();
+        let inside = self.text[at].is_alphabetic() && at > 0 && self.text[at - 1].is_alphabetic();
+        if let (true, Some(gap), Some((_, Some(from)))) = (inside, gap.filter(|g| *g <= MAX_GAP_MS), self.last) {
+            self.steps.push(Step { at, from, vk, ms: gap.min(MAX_REACH_MS) });
+        }
+    }
+
+    /// Passages sur les mots déjà finis.
+    fn passes(&self) -> Vec<Pass<'_>> {
+        let (mut out, mut from, end) = (vec![], 0, self.at());
+        while from < end {
+            let to = self.text[from..].iter().position(|c| !c.is_alphabetic()).map_or(self.text.len(), |n| from + n);
+            if to > from && to <= end {
+                let place = |i: usize| self.steps.partition_point(|s| s.at < i);
+                out.push(Pass {
+                    word: self.text[from..to].iter().collect::<String>().to_lowercase(), start: from,
+                    steps: &self.steps[place(from)..place(to)], missed: self.missed[from..to].contains(&true),
+                });
+            }
+            from = to + 1;
+        }
+        out
+    }
+
+    /// Les mots qui ont résisté pendant cet exercice.
+    pub fn hard(&self) -> Vec<Hard> {
+        pace::hard(&self.passes(), &self.past)
+    }
+
     /// Touche morte (`^`, `¨`) : elle ne produit rien, mais son temps compte si elle était attendue.
     pub fn dead(&mut self, t: u64, vk: u8) {
         if self.done() {
@@ -382,6 +417,7 @@ impl Session {
         let gap = self.clock(t);
         let right = self.expected().is_some_and(|e| e.0 == Some(vk));
         if right {
+            self.step(vk, gap);
             self.count(vk, gap);
         }
         self.last = Some((t, right.then_some(vk)));
@@ -404,10 +440,18 @@ impl Session {
                     _ => None,
                 };
             } else {
+                self.step(vk, gap);
                 self.count(vk, gap);
             }
             self.marks.push(Mark::Right);
             self.last = Some((t, Some(vk)));
+            // Un mot hésitant revient une fois : une seule lenteur peut être un hasard.
+            if c == ' ' && self.drill == Drill::Words {
+                let (from, to) = self.word(at - 1);
+                if !self.missed[from..to].contains(&true) && pace::doubtful(&self.passes(), &self.past) {
+                    self.insert_later(from, to);
+                }
+            }
         } else {
             self.miss(at, vk);
             self.last = Some((t, None));
@@ -450,6 +494,10 @@ impl Session {
         if self.text[at] == ' ' || self.missed[from..to].iter().filter(|m| **m).count() > 1 {
             return;
         }
+        self.insert_later(from, to);
+    }
+
+    fn insert_later(&mut self, from: usize, to: usize) {
         let word: Vec<char> = self.text[from..to].to_vec();
         let mut i = to;
         for _ in 0..3 {
@@ -470,6 +518,8 @@ impl Session {
         // Sans effet sur ce qui est juste dans les mots difficiles : il n'y a rien à y corriger.
         if self.drill != Drill::Words {
             self.marks.pop();
+            let at = self.at();
+            self.steps.truncate(self.steps.partition_point(|s| s.at < at));
         }
         self.last = Some((t, None));
     }
@@ -794,5 +844,83 @@ mod tests {
         d.extend(tally(&[(pair('A', 'B', false), 9, 100, 0), (pair('B', 'C', false), 9, 100, 0), (pair('C', 'D', false), 9, 100, 0),
             (pair('A', 'B', true), 9, 210, 0), (pair('B', 'C', true), 9, 200, 0), (pair('C', 'D', true), 9, 400, 0)]));
         assert_eq!(worst(&needs(&Tallies::new(), &d), true, 5), [pair('C', 'D', true)]);
+    }
+
+    /// Personne simulée : temps propres à chaque enchaînement, hasard à chaque frappe, et quelques mots durs.
+    fn simulate(seed: u64, hesitant: &[&str]) -> Session {
+        let l = layout();
+        let mut s = Session::new(Drill::Words, &none(), l.clone(), seed);
+        let mut dice = Dice(seed * 7919 + 1);
+        for _ in 0..8 { dice.roll(); }
+        let mut t = 1000;
+        while !s.done() {
+            let at = s.at();
+            let c = s.text[at];
+            let (from, to) = s.word(at);
+            let word: String = s.text[from..to].iter().collect();
+            let mut wait = |a: u32, b: u32| {
+                // Somme de douze tirages : à peu près une courbe en cloche, 30 % d'écart.
+                let bell = (0..12).map(|_| dice.roll()).sum::<f64>() - 6.0;
+                let own = 0.7 + ((a * 31 + b * 17) % 13) as f64 / 13.0 * 0.8;
+                (170.0 * own * (0.3 * bell).exp()) as u64
+            };
+            let before = if at > 0 { s.text[at - 1] as u32 } else { 32 };
+            if let Some((Some(d), _)) = l.get(&c) { t += wait(before, 9); s.dead(t, *d); }
+            t += wait(before, c as u32);
+            // Un blocage au milieu du mot, sans rapport avec les doigts.
+            if at == from + 3 && hesitant.contains(&word.as_str()) { t += 450; }
+            s.char(t, c);
+        }
+        s
+    }
+
+    #[test]
+    fn mots_difficiles_sans_fausse_alerte() {
+        let (mut false_alarms, mut found, mut planted) = (0, 0, 0);
+        for seed in 1..=10 {
+            false_alarms += simulate(seed, &[]).hard().len();
+            // Trois mots que cet exercice contient, assez tard pour connaître le rythme.
+            let plain = simulate(seed, &[]);
+            let words: Vec<String> = plain.passes().iter().skip(40).filter(|p| p.word.chars().count() >= 6).take(3).map(|p| p.word.clone()).collect();
+            let hard = simulate(seed, &words.iter().map(String::as_str).collect::<Vec<_>>()).hard();
+            planted += words.len();
+            found += hard.iter().filter(|h| words.contains(&h.word) && h.slower > 0 && h.after == Some(3)).count();
+        }
+        println!("fausses alertes par exercice {:.2}, trouvés {found} sur {planted}", false_alarms as f64 / 10.0);
+        assert!(false_alarms <= 5, "{false_alarms}");
+        assert!(found * 10 >= planted * 9, "{found} sur {planted}");
+    }
+
+    #[test]
+    fn doigts_lents_ou_mot_difficile() {
+        // « c puis u » lent partout : aucun mot n'est en cause.
+        let text = "ecume recule secure ecume recule secure valise tomate valise tomate melon panier melon panier ecume recule secure ";
+        let run = |slow: fn(&str, &str) -> bool| {
+            let mut s = session(Drill::Quotes, text);
+            let mut t = 0;
+            for i in 0..s.text.len() {
+                let (from, to) = s.word(i);
+                let (word, done): (String, String) = (s.text[from..to].iter().collect(), s.text[from..=i].iter().collect());
+                t += if slow(&word, &done) { 400 } else { 120 };
+                s.char(t, s.text[i]);
+            }
+            s.hard()
+        };
+        assert_eq!(run(|_, done| done.ends_with("cu")), vec![]);
+        let h = run(|w, done| w == "recule" && done == "recu");
+        assert_eq!((h.len(), h[0].word.as_str(), h[0].seen, h[0].missed, h[0].after), (1, "recule", 3, 0, Some(3)));
+        assert!(h[0].slower > 30, "{h:?}");
+    }
+
+    #[test]
+    fn mot_rate_deux_fois_et_corrections() {
+        let mut s = session(Drill::Quotes, "l'accueil, un accueil. ");
+        write(&mut s, "l'acx<cueil, un acx<cueil. ", 0, 100);
+        let h = s.hard();
+        assert_eq!((h.len(), h[0].word.as_str(), h[0].seen, h[0].missed, h[0].slower, h[0].after), (1, "accueil", 2, 2, 0, None));
+        // Une correction retire les temps des lettres effacées : pas de doublon.
+        let mut s = session(Drill::Quotes, "melon ");
+        write(&mut s, "mel<<elon ", 0, 100);
+        assert!(s.steps.windows(2).all(|w| w[0].at < w[1].at), "{:?}", s.steps);
     }
 }

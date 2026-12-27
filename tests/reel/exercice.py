@@ -2,9 +2,10 @@
 
 Ne pas toucher au clavier pendant l'essai : une touche Ctrl ou Maj réelle se mêlerait aux touches envoyées.
 
-Usage : python exercice.py <declic.exe compilé avec --features essai> <dossier temporaire> [--clavier]
+Usage : python exercice.py <declic.exe compilé avec --features essai> <dossier temporaire> [--clavier | --mots]
 
 --clavier : court essai à part, avec de vraies touches simulées et la mesure en marche (prévenir avant).
+--mots : essai à part des mots difficiles, avec des hésitations simulées (80 secondes).
 Il vérifie que l'exercice n'entre pas dans la frappe normale, même si Déclic est autorisé par erreur.
 """
 import atexit, ctypes, os, pathlib, shutil, sqlite3, subprocess, sys, time
@@ -66,10 +67,13 @@ def state():
     at, bar, rest = win32gui.GetWindowText(h).partition("|"); return (int(at), rest) if bar else (-1, "")
 text = lambda: state()[1]
 
-def moved(at):
+def moved(at, again=None):
     """Attend que la fenêtre ait vraiment traité la touche : lire trop tôt décalerait tout d'une lettre."""
-    end = time.time() + 3
-    while (now := state()[0]) == at and time.time() < end: time.sleep(.003)
+    end = time.time() + 3; late = time.time() + 1
+    while (now := state()[0]) == at and time.time() < end:
+        time.sleep(.003)
+        # Une touche réelle (Ctrl, Maj) tenue au même moment dans une autre fenêtre peut en faire perdre une.
+        if again and time.time() > late: print("      touche perdue, renvoyée", again, "à", at); [press(vk) for vk in again]; again = None
     if now not in (at + 1, -1):
         held = [k for k in (16, 17, 18, 20, 91) if user.GetAsyncKeyState(k) & 0x8000]
         raise SystemExit(f"INVALIDE : position {now} après {at}, reste {state()[1][:12]!r}, touches de contrôle {held}, au premier plan : {win32gui.GetForegroundWindow() == h}")
@@ -89,7 +93,7 @@ def write(seconds, step=.085, slow=(), wrong=0, words=False):
             else: moved(at)
             continue
         for vk in k: press(vk); time.sleep(.02)
-        moved(at)
+        moved(at, k)
     return n, faults
 
 if "--clavier" in sys.argv:
@@ -120,6 +124,33 @@ if "--clavier" in sys.argv:
     win32gui.PostMessage(win32gui.FindWindow("Declic-essai", None), win32con.WM_CLOSE, 0, 0); main.wait(5)
     check("vraies touches, accents compris, sans faute", r == [(n, 0)], f"{r} pour {n}")
     check("la mesure n'a rien compté", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
+    print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
+
+if "--mots" in sys.argv:
+    # Trois mots sur lesquels on bloque après la troisième lettre, à chaque passage ; un autre est raté à chaque fois.
+    p = start(); atexit.register(p.kill); click(1031, 47); click(150, 481); end = time.time() + 75; done = ""; hard, bad, passes = [], None, {}
+    def tap(c):
+        # ë et ï demandent Maj : envoyer directement le caractère.
+        if keys(c) is None: win32gui.PostMessage(h, win32con.WM_CHAR, ord(c), 0)
+        for vk in keys(c) or []: press(vk); time.sleep(.012)
+    while time.time() < end and (rest := text()):
+        c = rest[0]; at = state()[0]; so_far = done.split(" ")[-1]; word = (so_far + rest).split(" ")[0]
+        if not so_far and c != " ":
+            if done.count(" ") > 25 and len(word) >= 7 and word not in passes:
+                if len(hard) < 3 and word != bad: hard.append(word)
+                elif not bad: bad = word
+            passes[word] = passes.get(word, 0) + 1
+        time.sleep(.045 + (.4 if word in hard and len(so_far) == 3 else 0))
+        if word == bad and len(so_far) == 2: press(ord("W") if c != "w" else ord("X")); time.sleep(.1)
+        tap(c); moved(at); done += c
+    press(win32con.VK_ESCAPE); time.sleep(.6); shot("resultat-mots")
+    print("      attendus :", hard, "et raté :", bad, {w: passes[w] for w in [*hard, bad] if w})
+    said = (tmp / "fautes.txt").read_text("utf-8")
+    check("mots hésitants revenus", all(passes[w] >= 2 for w in hard if not (done + " ").endswith(w + " ")), "")
+    found = [l.split(" ")[1] for l in said.splitlines() if l.startswith("difficile ")]
+    check("mots difficiles trouvés", all(w in found for w in [*hard, bad] if passes[w] >= 2), str(found))
+    check("rien d'autre", not set(found) - {*hard, bad}, str(set(found) - {*hard, bad}))
+    check("aucun mot dans le journal", not any(w.encode("utf-8") in f.read_bytes() for f in data.iterdir() for w in [*hard, bad]))
     print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
 
 p = start(); atexit.register(p.kill); shot("sans-donnees")
