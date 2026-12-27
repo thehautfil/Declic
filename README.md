@@ -8,15 +8,27 @@ Un seul programme d'environ 850 Ko, sans dépendance, avec une icône « D » pr
 
 ## Installation
 
+**Déclic est en bêta.** Il faut Windows 10 (version 1809 ou plus récente) ou Windows 11, en 64 bits. Il n'a été essayé que sur Windows 11.
+
+1. Télécharge le fichier `Declic-….zip` de la [dernière version](https://github.com/thehautfil/Declic/releases).
+2. Clic droit sur le fichier → **Extraire tout**.
+3. Double-clique sur **Installer.cmd**.
+
+**Windows affichera un avertissement**, car Déclic n'est pas signé : la signature coûte plusieurs centaines d'euros par an. Si tu choisis de lui faire confiance : **Informations complémentaires**, puis **Exécuter quand même**. Le code est ici, et tu peux le [compiler toi-même](#compiler-et-tester). Si le « Contrôle intelligent des applications » de Windows est actif, il bloque Déclic sans exception possible : mieux vaut attendre une version signée que de le couper.
+
+Un problème, une idée : [ouvre une demande](https://github.com/thehautfil/Declic/issues), avec la version affichée dans les réglages. Ces pages sont publiques : n'y joins pas ton journal.
+
+Depuis le code, après `cargo build --release` :
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer.ps1
 ```
 
 Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et le fait démarrer avec Windows. Le relancer après une compilation met la version installée à jour. S'il trouve WinWPM, l'ancien nom de Déclic, il reprend son journal et ses applications autorisées, puis le remplace.
 
-- **Sur un autre PC** : copier seulement `declic.exe` et `installer.ps1` dans un même dossier, puis lancer la commande. Ni Rust ni Python ne sont nécessaires.
+- **Mettre à jour** : télécharger la nouvelle version et relancer `Installer.cmd`. Le journal et les réglages sont gardés.
 - **Suspendre le démarrage** : roue des réglages → **Démarrer avec Windows**. C'est le même interrupteur que dans le Gestionnaire des tâches, et une mise à jour ne le change pas.
-- **Désinstaller** : même commande avec `-Desinstaller` à la fin. Le journal est conservé.
+- **Désinstaller** : `Desinstaller.cmd`, ou la commande avec `-Desinstaller` à la fin. Le journal est conservé ; pour l'effacer aussi, supprimer `%LOCALAPPDATA%\Declic`.
 
 ## Utilisation
 
@@ -145,6 +157,8 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
 
+`distribution\paquet.ps1` prépare le fichier zip à publier, dans `target\paquet`.
+
 | Fichier | Rôle |
 |---|---|
 | `src/policy.rs` | Où la mesure est permise |
@@ -159,6 +173,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `assets/mots.txt`, `assets/citations.txt` | Textes des exercices |
 | `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |
 | `src/main.rs` | Écoute du clavier, icône et menu |
+| `distribution/` | Ce que contient le fichier à télécharger, et le script qui le prépare |
 
 ## Licence
 

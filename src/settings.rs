@@ -230,6 +230,7 @@ pub fn draw(p: &mut Pen, s: &Settings, hover: Option<Spot>, spots: &mut Vec<(D2D
     let r = rect(770.0, 604.0, 170.0, 34.0);
     p.button("Ouvrir le dossier", r, false, on(Act::Folder), true)?;
     spots.push((r, Spot::Act(Act::Folder)));
+    p.text(concat!("Version ", env!("CARGO_PKG_VERSION")), 770.0, 656.0, 459.0, 15.0, false, Left, SOFT)?;
     Ok(())
 }
 

@@ -161,16 +161,16 @@ impl Db {
                target_ms INTEGER NOT NULL, state INTEGER NOT NULL);",
         )?;
         if undated {
-            // Jour 0 : date inconnue. `WHERE true` lève une ambiguïté de syntaxe de SQLite.
+            // Jour 0 : date inconnue.
             self.exec(
                 "CREATE TABLE IF NOT EXISTS key_stats(vk, count, total_ms, corrected);
                  CREATE TABLE IF NOT EXISTS pair_stats(first, second, count, total_ms);
-                 INSERT INTO key_days SELECT 0, vk, count, total_ms, corrected FROM key_stats WHERE true
-                   ON CONFLICT(day, vk) DO UPDATE SET count=count+excluded.count,
-                   total_ms=total_ms+excluded.total_ms, corrected=corrected+excluded.corrected;
-                 INSERT INTO pair_days SELECT 0, first, second, count, total_ms FROM pair_stats WHERE true
-                   ON CONFLICT(day, first, second) DO UPDATE SET count=count+excluded.count,
-                   total_ms=total_ms+excluded.total_ms;
+                 INSERT OR REPLACE INTO key_days SELECT 0, vk, sum(count), sum(total_ms), sum(corrected) FROM
+                   (SELECT vk, count, total_ms, corrected FROM key_stats
+                    UNION ALL SELECT vk, count, total_ms, corrected FROM key_days WHERE day=0) GROUP BY vk;
+                 INSERT OR REPLACE INTO pair_days SELECT 0, first, second, sum(count), sum(total_ms) FROM
+                   (SELECT first, second, count, total_ms FROM pair_stats
+                    UNION ALL SELECT first, second, count, total_ms FROM pair_days WHERE day=0) GROUP BY first, second;
                  DROP TABLE key_stats;
                  DROP TABLE pair_stats;",
             )?;
@@ -263,27 +263,27 @@ pub fn save(path: &Path, t: &Totals) -> Result<(), String> {
     result
 }
 
+/// `INSERT OR REPLACE` plutôt que `ON CONFLICT DO UPDATE` : ce dernier demande SQLite 3.24,
+/// plus récent que celui de certains Windows 10.
 fn write(db: &Db, t: &Totals) -> Result<(), String> {
     let s = db.prepare(
-        "INSERT INTO minutes VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(minute, app) DO UPDATE SET
-         keys=keys+excluded.keys, words=words+excluded.words,
-         corrections=corrections+excluded.corrections, active_ms=active_ms+excluded.active_ms",
+        "INSERT OR REPLACE INTO minutes SELECT ?1, ?2, ?3+coalesce(sum(keys),0), ?4+coalesce(sum(words),0),
+         ?5+coalesce(sum(corrections),0), ?6+coalesce(sum(active_ms),0) FROM minutes WHERE minute=?1 AND app=?2",
     )?;
     for ((minute, app), v) in &t.minutes {
         s.run(Some((2, app)), &[(1, *minute), (3, v.keys as i64), (4, v.words as i64),
             (5, v.corrections as i64), (6, v.active_ms as i64)])?;
     }
     let s = db.prepare(
-        "INSERT INTO key_days VALUES(?1,?2,?3,?4,?5) ON CONFLICT(day, vk) DO UPDATE SET
-         count=count+excluded.count, total_ms=total_ms+excluded.total_ms,
-         corrected=corrected+excluded.corrected",
+        "INSERT OR REPLACE INTO key_days SELECT ?1, ?2, ?3+coalesce(sum(count),0), ?4+coalesce(sum(total_ms),0),
+         ?5+coalesce(sum(corrected),0) FROM key_days WHERE day=?1 AND vk=?2",
     )?;
     for ((day, vk), v) in &t.keys {
         s.run(None, &[(1, *day), (2, *vk as i64), (3, v.count as i64), (4, v.total_ms as i64), (5, v.corrected as i64)])?;
     }
     let s = db.prepare(
-        "INSERT INTO pair_days VALUES(?1,?2,?3,?4,?5) ON CONFLICT(day, first, second) DO UPDATE SET
-         count=count+excluded.count, total_ms=total_ms+excluded.total_ms",
+        "INSERT OR REPLACE INTO pair_days SELECT ?1, ?2, ?3, ?4+coalesce(sum(count),0), ?5+coalesce(sum(total_ms),0)
+         FROM pair_days WHERE day=?1 AND first=?2 AND second=?3",
     )?;
     for ((day, a, b), v) in &t.pairs {
         s.run(None, &[(1, *day), (2, *a as i64), (3, *b as i64), (4, v.count as i64), (5, v.total_ms as i64)])?;

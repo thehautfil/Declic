@@ -1,0 +1,57 @@
+﻿DÉCLIC, version bêta
+====================
+
+Déclic mesure ta vitesse de frappe en arrière-plan, repère les touches qui te
+ralentissent et te propose des exercices de trois minutes.
+
+
+INSTALLER
+
+1. Extrais tout le dossier : clic droit sur le fichier zip, puis « Extraire tout ».
+2. Double-clique sur Installer.cmd.
+3. Windows affiche un ou plusieurs avertissements, car Déclic n'est pas signé :
+   la signature coûte plusieurs centaines d'euros par an.
+   Si tu choisis de lui faire confiance : « Informations complémentaires »,
+   puis « Exécuter quand même ».
+
+Il faut Windows 10 (version 1809 ou plus récente) ou Windows 11, en 64 bits.
+Déclic n'a été essayé que sur Windows 11 : dis-moi si tu es sur Windows 10.
+Aucun droit administrateur. Si le « Contrôle intelligent des applications » de
+Windows est actif, il bloque Déclic : attends une version signée plutôt que de
+le couper.
+
+
+COMMENCER
+
+L'icône « D » est près de l'horloge, parfois sous la flèche ^. Bleue : le clavier
+est écouté. Grise : il ne l'est pas.
+
+Au départ, aucune application n'est mesurée. Déclic te propose celles que tu
+utilises, ou bien : clic droit sur le « D », puis « Mesurer dans... ».
+Clic gauche : ton écran du jour.
+
+
+TES DONNÉES
+
+Déclic lit les touches seulement dans les applications que tu autorises.
+Il n'enregistre que des totaux, jamais le texte que tu tapes.
+Tout reste sur ton PC, dans %LOCALAPPDATA%\Declic. Déclic n'envoie rien.
+Les gestionnaires de mots de passe et les jeux connus sont toujours refusés, et
+les champs de mot de passe ne sont pas comptés. Dans un terminal, un mot de passe
+n'est pas reconnaissable : seuls le nombre de touches et la vitesse comptent.
+Le code et les limites connues : https://github.com/thehautfil/Declic
+
+
+DIRE CE QUI NE VA PAS
+
+https://github.com/thehautfil/Declic/issues, ou directement à la personne qui
+t'a donné Déclic. Ces pages sont publiques. Indique la version (roue des réglages,
+en bas à droite), ta version de Windows, ton clavier et l'application concernée.
+N'envoie pas ton journal : il n'est pas nécessaire.
+
+
+METTRE À JOUR, RETIRER
+
+Mettre à jour : télécharge la nouvelle version et relance Installer.cmd.
+Retirer : double-clique sur Desinstaller.cmd. Ton journal est conservé ; pour
+l'effacer aussi, supprime le dossier %LOCALAPPDATA%\Declic.
