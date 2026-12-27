@@ -2,14 +2,15 @@
 
 use super::{Align::*, BAR, BLANK, BLANK_INK, EDGE, INK, LEVELS, Page, Pen, SOFT, Screen, Spot, board, rect};
 use declic::{
+    glide::Glide,
     own,
     exercise::{self, Drill, LENGTH_MS, Lang, Layout, Mark, Quote, Record, Session, Spot as Target, Tallies},
     pace::Hard,
     store,
 };
-use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
+use std::{cell::Cell, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 use windows::{
-    Win32::{Foundation::{ERROR_CANCELLED, HWND}, System::Com::*, UI::Shell::{Common::COMDLG_FILTERSPEC, *}, Graphics::{Direct2D::Common::*, DirectWrite::*}, System::SystemInformation::GetTickCount, UI::Input::KeyboardAndMouse::*},
+    Win32::{Foundation::{BOOL, ERROR_CANCELLED, HWND}, System::Com::*, UI::Shell::{Common::COMDLG_FILTERSPEC, *}, Graphics::{Direct2D::{Common::*, D2D1_ANTIALIAS_MODE_ALIASED}, DirectWrite::*}, System::SystemInformation::GetTickCount, UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW}}},
     core::{Interface, Result, w},
 };
 
@@ -44,6 +45,12 @@ pub struct Training {
     down: (u64, u8),
     /// Dernière touche fausse, pour la montrer dans les mots difficiles.
     slip: bool,
+    /// Barre sous la lettre à taper.
+    glide: Cell<Glide>,
+    /// Ligne où elle se trouve : début et fin dans le texte, place, taille.
+    line: Cell<Option<((usize, usize), [f32; 3])>>,
+    /// Windows réglé sans animations : la barre va droit au but.
+    still: bool,
     /// Compte à rebours affiché : sans changement, rien n'est redessiné.
     shown: u64,
 }
@@ -117,6 +124,21 @@ fn read_text(path: &Path, layout: &Layout) -> std::result::Result<Vec<String>, S
 
 fn now() -> u64 {
     unsafe { GetTickCount() as u64 }
+}
+
+/// Horloge fine du dessin, en millisecondes : celle des touches n'avance que toutes les 15 ms.
+fn instant() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// « Effets d'animation », dans les réglages d'accessibilité de Windows.
+fn animations() -> bool {
+    let mut on = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), Default::default());
+    }
+    on.as_bool()
 }
 
 /// Touches de chaque caractère des textes, selon la disposition du clavier.
@@ -243,6 +265,9 @@ impl Screen {
         s.past = t.data.drills.clone();
         t.session = Some(s);
         t.slip = false;
+        t.glide.take();
+        t.line.take();
+        t.still = !animations();
         t.no_other = false;
         self.page = Page::Drill;
         self.hover = None;
@@ -362,7 +387,7 @@ impl Pen<'_> {
     }
 
     /// Une ligne du texte à taper, avec ce qui est juste, faux et à venir.
-    fn typed(&mut self, s: &Session, (from, to): (usize, usize), x: f32, y: f32, size: f32) -> Result<()> {
+    fn typed(&mut self, t: &Training, s: &Session, (from, to): (usize, usize), x: f32, y: f32, size: f32) -> Result<()> {
         let text: Vec<u16> = s.text[from..to].iter().map(|c| *c as u16).collect();
         let f = self.ui.format(size, true, Left)?;
         unsafe {
@@ -389,7 +414,12 @@ impl Pen<'_> {
             self.t.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, &self.brush, Default::default());
             if (from..to).contains(&s.at()) {
                 let (px, m) = place(typed)?;
-                self.boxed(rect(px, y + size * 1.18, m.width.max(size * 0.25), 4.0), 2.0, INK);
+                t.line.set(Some(((from, to), [x, y, size])));
+                let to = [px, y + size * 1.18, m.width.max(size * 0.25)];
+                let mut glide = t.glide.get();
+                let [x, y, w] = if t.still { to } else { glide.toward(to, instant()) };
+                t.glide.set(glide);
+                self.boxed(rect(x, y, w, 4.0), 2.0, INK);
             }
         }
         Ok(())
@@ -397,6 +427,11 @@ impl Pen<'_> {
 }
 
 impl Training {
+    /// La barre bouge encore : il faut la redessiner.
+    pub fn gliding(&self) -> bool {
+        self.session.is_some() && self.glide.get().moving(instant())
+    }
+
     /// L'objectif demande une touche absente des textes choisis.
     pub fn away(&self) -> bool {
         self.lang == Lang::English && self.data.goal.as_ref().is_some_and(|g| !self.reach.contains(&g.spot))
@@ -415,7 +450,7 @@ pub fn draw_session(p: &mut Pen, t: &Training, labels: &HashMap<u8, String>) -> 
     let r = s.record();
     let speed = if r.ms >= 2000 { r.speed().to_string() } else { "–".into() };
     if matches!(s.drill, Drill::Quotes | Drill::Own) {
-        return draw_quote(p, s, left, &speed);
+        return draw_quote(p, t, s, left, &speed);
     }
     p.text(s.drill.name(), 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
     let hint = if s.started() { "Échap pour arrêter" } else { "Le temps part à ta première touche. Échap pour arrêter" };
@@ -429,7 +464,7 @@ pub fn draw_session(p: &mut Pen, t: &Training, labels: &HashMap<u8, String>) -> 
         let lines = s.lines(0, s.text.len(), LINE);
         let i = lines.iter().position(|l| s.at() < l.1).unwrap_or(0);
         for (k, l) in lines[i..].iter().take(2).enumerate() {
-            p.typed(s, *l, 51.0, 104.0 + k as f32 * 66.0, 44.0)?;
+            p.typed(t, s, *l, 51.0, 104.0 + k as f32 * 66.0, 44.0)?;
         }
         let (dead, vk) = s.expected().unwrap_or((None, 0));
         for (key, r) in board(208.0, 262.0) {
@@ -457,6 +492,21 @@ pub fn draw_session(p: &mut Pen, t: &Training, labels: &HashMap<u8, String>) -> 
         x += w;
     }
     Ok(())
+}
+
+/// Redessine la ligne à taper et sa barre, sans toucher au reste.
+pub fn draw_line(p: &mut Pen, t: &Training) -> Result<()> {
+    let (Some(s), Some((line, [x, y, size]))) = (&t.session, t.line.get()) else { return Ok(()) };
+    if !(line.0..line.1).contains(&s.at()) {
+        return Ok(());
+    }
+    unsafe {
+        p.t.PushAxisAlignedClip(&rect(x - 10.0, y, 1240.0, size * 1.45), D2D1_ANTIALIAS_MODE_ALIASED);
+        p.t.Clear(Some(&super::color(super::GROUND)));
+        let drawn = p.typed(t, s, line, x, y, size);
+        p.t.PopAxisAlignedClip();
+        drawn
+    }
 }
 
 fn space(p: &mut Pen, r: D2D_RECT_F, next: bool) -> Result<()> {
@@ -506,7 +556,7 @@ fn draw_word(p: &mut Pen, s: &Session, slip: bool, wants_space: bool) -> Result<
 }
 
 /// Le texte seul, pour écrire librement.
-fn draw_quote(p: &mut Pen, s: &Session, left: u64, speed: &str) -> Result<()> {
+fn draw_quote(p: &mut Pen, t: &Training, s: &Session, left: u64, speed: &str) -> Result<()> {
     p.text(&clock(left), 51.0, 36.0, 200.0, 42.0, true, Left, INK)?;
     p.text(&format!("{speed} mots/min"), 929.0, 46.0, 300.0, 21.0, true, Right, INK)?;
     if let Some(Quote { author, from, to }) = s.quote() {
@@ -515,7 +565,7 @@ fn draw_quote(p: &mut Pen, s: &Session, left: u64, speed: &str) -> Result<()> {
         let lines = s.lines(*from, *to, if capitals * 3 > to - from { 30 } else { LINE });
         let top = 370.0 - lines.len() as f32 * 32.0;
         for (i, l) in lines.iter().enumerate() {
-            p.typed(s, *l, 140.0, top + i as f32 * 64.0, 42.0)?;
+            p.typed(t, s, *l, 140.0, top + i as f32 * 64.0, 42.0)?;
         }
         // Entre deux citations, l'espace fait passer à la suivante.
         let end = match s.drill { _ if s.at() < *to => "", Drill::Own => "  ·  Espace pour la suite", _ => "  ·  Espace pour la suivante" };

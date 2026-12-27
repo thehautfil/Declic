@@ -39,6 +39,8 @@ const CLASS: PCWSTR = if crate::ESSAI { w!("Declic-ecran-essai") } else { w!("De
 pub const MSG_REFRESH: u32 = WM_APP + 1;
 /// Compte à rebours de l'exercice.
 const TIMER_DRILL: usize = 2;
+/// Glissement de la barre sous la lettre.
+const TIMER_GLIDE: usize = 3;
 /// Taille de la maquette ; tout est mis à l'échelle de la fenêtre.
 const W: f32 = 1280.0;
 const H: f32 = 780.0;
@@ -249,7 +251,8 @@ impl Ui {
                 &D2D1_HWND_RENDER_TARGET_PROPERTIES {
                     hwnd: h,
                     pixelSize: D2D_SIZE_U { width: r.right.max(1) as u32, height: r.bottom.max(1) as u32 },
-                    presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+                    // Le reste de la page reste en place quand une seule ligne change.
+                    presentOptions: D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS,
                 },
             )?;
             t.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -493,15 +496,29 @@ impl Screen {
     }
 
     fn paint(&mut self, h: HWND) -> Result<()> {
+        self.paint_with(h, |s, t, brush| unsafe {
+            t.Clear(Some(&color(GROUND)));
+            s.draw(t, brush)
+        })
+    }
+
+    /// La seule ligne à taper, pendant que sa barre glisse.
+    fn paint_line(&mut self, h: HWND) -> Result<()> {
+        if self.page != Page::Drill {
+            return Ok(());
+        }
+        self.paint_with(h, |s, t, brush| training::draw_line(&mut Pen { ui: &mut s.ui, t, brush }, &s.training))
+    }
+
+    fn paint_with(&mut self, h: HWND, draw: impl FnOnce(&mut Screen, ID2D1HwndRenderTarget, ID2D1SolidColorBrush) -> Result<()>) -> Result<()> {
         let t = self.ui.target(h)?;
         unsafe {
             let size = t.GetSize();
             let (scale, dx, dy) = fit(size.width, size.height);
             t.BeginDraw();
-            t.Clear(Some(&color(GROUND)));
             t.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: dx, M32: dy });
             let brush = t.CreateSolidColorBrush(&color(INK), None)?;
-            let drawn = self.draw(t.clone(), brush);
+            let drawn = draw(self, t.clone(), brush);
             let ended = t.EndDraw(None, None);
             if ended.is_err() {
                 self.ui.target = None;
@@ -846,6 +863,9 @@ fn fit(w: f32, h: f32) -> (f32, f32, f32) {
     (s, (w - W * s) / 2.0, (h - H * s) / 2.0)
 }
 
+#[cfg(feature = "essai")]
+thread_local!(static TITLE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+
 fn drilling() -> bool {
     with(|s| s.page == Page::Drill) == Some(true)
 }
@@ -860,12 +880,18 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             // Lu par exercice.py : ce qui reste à taper.
             #[cfg(feature = "essai")]
             if let Some(t) = with(|s| s.remaining()) {
-                unsafe {
-                    let _ = SetWindowTextW(h, &HSTRING::from(t));
-                }
+                TITLE.with(|last| if *last.borrow() != t {
+                    unsafe {
+                        let _ = SetWindowTextW(h, &HSTRING::from(t.as_str()));
+                    }
+                    *last.borrow_mut() = t;
+                });
             }
             unsafe {
                 let _ = ValidateRect(h, None);
+            }
+            if with(|s| s.training.gliding()) == Some(true) {
+                unsafe { SetTimer(h, TIMER_GLIDE, 10, None) };
             }
             return LRESULT(0);
         }
@@ -946,6 +972,14 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 redraw();
             }
             return LRESULT(0);
+        }
+        // Pendant le glissement, seule la ligne à taper est redessinée. Les touches passent toujours avant.
+        WM_TIMER if w.0 == TIMER_GLIDE => {
+            if with(|s| s.paint_line(h).is_ok() && s.training.gliding()) != Some(true) {
+                unsafe {
+                    let _ = KillTimer(h, TIMER_GLIDE);
+                }
+            }
         }
         WM_TIMER if w.0 == TIMER_DRILL => {
             if drilling() {

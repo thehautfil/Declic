@@ -203,6 +203,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/welcome.rs` | Accueil du premier lancement |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
+| `src/glide.rs` | Glissement de la barre sous la lettre à taper |
 | `src/own.rs` | Ton propre texte : lecture, nettoyage, passages |
 | `src/pace.rs` | Mots difficiles d'un exercice : temps attendu et temps réel |
 | `src/words.rs`, `src/wordbook.rs` | Mots difficiles de tous les jours : suivi et totaux, puis page et accord |
