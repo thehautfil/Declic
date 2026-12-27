@@ -1,0 +1,257 @@
+//! La page Réglages : applications mesurées ou refusées, options de Déclic, dossier des données.
+
+use super::{Align::*, BLANK, EDGE, INK, LEVELS, Pen, RULE, SOFT, Screen, Spot, rect};
+use crate::system;
+use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}};
+use windows::{Win32::{Foundation::*, Graphics::Direct2D::Common::*, UI::WindowsAndMessaging::*}, core::Result};
+
+/// Lignes par page de chaque liste.
+const APPS: usize = 5;
+const REFUSED: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Detail(usize),
+    Remove(usize),
+    Measure(usize),
+    /// Page précédente ou suivante d'une liste.
+    Turn(usize, bool),
+    Widget,
+    Offer,
+    Startup,
+    Pause,
+    Folder,
+}
+
+#[derive(Default)]
+pub struct Settings {
+    /// Exécutable, et ce qu'en disent les règles.
+    apps: Vec<(String, std::result::Result<Mode, Denied>)>,
+    refused: Vec<String>,
+    /// Première ligne affichée de chaque liste.
+    from: [usize; 2],
+    offers: bool,
+    /// Pause et widget ; `None` : la mesure ne tourne pas.
+    running: Option<(bool, bool)>,
+    startup: Option<bool>,
+    error: Option<String>,
+}
+
+/// Demande son état à la mesure, ou change la pause ou le widget.
+fn ask(command: usize) -> Option<(bool, bool)> {
+    unsafe {
+        let main = FindWindowW(crate::NAME, None).ok()?;
+        let mut r = 0usize;
+        SendMessageTimeoutW(main, crate::MSG_STATE, WPARAM(command), LPARAM(0), SMTO_ABORTIFHUNG, 1000, Some(&mut r));
+        let has = |bit: isize| r as isize & bit != 0;
+        has(crate::STATE_ALIVE).then(|| (has(crate::STATE_PAUSED), has(crate::STATE_WIDGET)))
+    }
+}
+
+impl Screen {
+    pub fn load_settings(&mut self) {
+        // Les zones dessinées parlent de l'ancienne liste : un clic avant le prochain dessin se tromperait de ligne.
+        self.spots.clear();
+        let (approved, offers) = propose::load(&self.folder);
+        let s = &mut self.settings;
+        s.apps = approved.0.keys().map(|exe| (exe.clone(), policy::judge_window(Some(exe), "", false, false, &approved))).collect();
+        s.apps.sort_by_key(|a| app_name(&a.0).to_lowercase());
+        s.refused = offers.refused.iter().cloned().collect();
+        s.refused.sort_by_key(|e| app_name(e).to_lowercase());
+        s.offers = !offers.off;
+        s.running = ask(0);
+        s.startup = system::startup(&self.folder);
+        for (from, (len, page)) in s.from.iter_mut().zip([(s.apps.len(), APPS), (s.refused.len(), REFUSED)]) {
+            *from = (*from).min(len.saturating_sub(1) / page * page);
+        }
+    }
+
+    pub fn act(&mut self, act: Act) {
+        self.settings.error = None;
+        let folder = self.folder.clone();
+        let target = match act {
+            Act::Detail(i) | Act::Remove(i) => self.settings.apps.get(i).map(|a| a.0.clone()),
+            Act::Measure(i) => self.settings.refused.get(i).cloned(),
+            _ => None,
+        };
+        let mut edit = |change: &dyn Fn(&mut Approved, &mut Offers)| match propose::edit(&folder, change) {
+            Ok(()) => unsafe {
+                // Prise en compte tout de suite : une application retirée n'est plus écoutée.
+                if let Ok(main) = FindWindowW(crate::NAME, None) {
+                    let _ = PostMessageW(main, crate::MSG_LISTS, WPARAM(0), LPARAM(0));
+                }
+            },
+            Err(e) => self.settings.error = Some(format!("Liste non enregistrée : {e}")),
+        };
+        match act {
+            Act::Detail(_) => if let Some(exe) = target {
+                edit(&|a, _| if let Some(m) = a.0.get_mut(&exe) { *m = if *m == Mode::Full { Mode::Counts } else { Mode::Full } });
+            },
+            Act::Remove(_) => if let Some(exe) = target {
+                edit(&|a, o| {
+                    a.0.remove(&exe);
+                    o.refuse(&exe);
+                });
+            },
+            Act::Measure(_) => if let Some(exe) = target {
+                edit(&|a, o| crate::allow(a, o, &exe));
+            },
+            Act::Offer => edit(&|_, o| o.off = !o.off),
+            Act::Turn(list, next) => {
+                let (from, page) = (&mut self.settings.from[list], [APPS, REFUSED][list]);
+                *from = if next { *from + page } else { from.saturating_sub(page) };
+            }
+            Act::Widget => { ask(crate::CMD_WIDGET); }
+            Act::Pause => { ask(crate::CMD_PAUSE); }
+            Act::Startup => if let Some(on) = self.settings.startup {
+                if let Err(e) = system::set_startup(!on) {
+                    self.settings.error = Some(format!("Démarrage non modifié : {e}"));
+                }
+            },
+            Act::Folder => crate::open_folder(HWND::default(), &folder),
+        }
+        self.load_settings();
+    }
+}
+
+/// Interrupteur ; éteint et pâle s'il n'y a rien à régler.
+fn switch(p: &Pen, x: f32, y: f32, on: bool, active: bool, lit: bool) {
+    let r = rect(x, y, 46.0, 26.0);
+    if lit {
+        p.boxed(D2D_RECT_F { left: r.left - 2.0, top: r.top - 2.0, right: r.right + 2.0, bottom: r.bottom + 2.0 }, 15.0, EDGE);
+    }
+    p.boxed(r, 13.0, if on { INK } else { BLANK });
+    p.dot(D2D_POINT_2F { x: x + if on { 33.0 } else { 13.0 }, y: y + 13.0 }, 10.0, if active { LEVELS[0].0 } else { RULE });
+}
+
+pub fn draw(p: &mut Pen, s: &Settings, hover: Option<Spot>, spots: &mut Vec<(D2D_RECT_F, Spot)>) -> Result<()> {
+    let on = |a: Act| hover == Some(Spot::Act(a));
+    let measured = s.apps.iter().filter(|a| a.1.is_ok()).count();
+    let title = match measured {
+        0 => "Déclic ne mesure aucune application.".into(),
+        1 => "Déclic mesure une application.".into(),
+        n => format!("Déclic mesure {n} applications."),
+    };
+    p.text(&title, 51.0, 62.0, 1100.0, 42.0, true, Left, INK)?;
+    if let Some(e) = &s.error {
+        p.text(e, 51.0, 122.0, 1100.0, 15.0, false, Left, 0x9E3208)?;
+    }
+
+    let turn = |p: &mut Pen, spots: &mut Vec<(D2D_RECT_F, Spot)>, list: usize, y: f32, len: usize, page: usize| -> Result<()> {
+        if len <= page {
+            return Ok(());
+        }
+        for (i, name) in ["‹", "›"].into_iter().enumerate() {
+            let r = rect(629.0 + i as f32 * 34.0, y, 28.0, 26.0);
+            let active = if i == 0 { s.from[list] > 0 } else { s.from[list] + page < len };
+            let act = Act::Turn(list, i == 1);
+            p.button(name, r, false, on(act), active)?;
+            if active {
+                spots.push((r, Spot::Act(act)));
+            }
+        }
+        Ok(())
+    };
+
+    // Applications mesurées
+    p.text("Tes applications", 51.0, 167.0, 300.0, 21.0, true, Left, INK)?;
+    turn(p, spots, 0, 168.0, s.apps.len(), APPS)?;
+    if s.apps.is_empty() {
+        p.rule(51.0, 208.0, 640.0);
+        let help = if s.offers {
+            "Déclic te proposera les applications que tu utilises. Pour ne pas attendre : va dans l’application, puis clic droit sur le « D » près de l’horloge."
+        } else {
+            "Va dans l’application où tu écris, puis clic droit sur le « D » près de l’horloge."
+        };
+        p.text(help, 51.0, 220.0, 620.0, 17.0, false, Left, SOFT)?;
+    } else {
+        p.text("Détail par touche", 443.0, 172.0, 160.0, 15.0, false, Center, SOFT)?;
+    }
+    for (row, (i, (exe, verdict))) in s.apps.iter().enumerate().skip(s.from[0]).take(APPS).enumerate() {
+        let y = 208.0 + row as f32 * 62.0;
+        let forced = policy::forced_counts(exe);
+        p.rule(51.0, y, 640.0);
+        p.text(&short(exe), 51.0, y + 10.0, 380.0, 17.0, true, Left, INK)?;
+        let what = match verdict {
+            Err(d) => sentence(d.label()),
+            Ok(_) if forced => "Navigateur ou terminal : vitesse seulement".into(),
+            Ok(Mode::Full) => "Vitesse et détail par touche".into(),
+            Ok(Mode::Counts) => "Vitesse seulement".into(),
+        };
+        p.text(&what, 51.0, y + 33.0, 400.0, 15.0, false, Left, SOFT)?;
+        if let (Ok(mode), false) = (verdict, forced) {
+            switch(p, 500.0, y + 18.0, *mode == Mode::Full, true, on(Act::Detail(i)));
+            spots.push((rect(494.0, y + 10.0, 58.0, 42.0), Spot::Act(Act::Detail(i))));
+        }
+        let r = rect(591.0, y + 17.0, 100.0, 28.0);
+        p.button("Retirer", r, false, on(Act::Remove(i)), true)?;
+        spots.push((r, Spot::Act(Act::Remove(i))));
+    }
+
+    // Refusées
+    if !s.refused.is_empty() {
+        p.rule(51.0, 518.0, 640.0);
+        p.text("Refusées", 51.0, 536.0, 300.0, 21.0, true, Left, INK)?;
+        turn(p, spots, 1, 537.0, s.refused.len(), REFUSED)?;
+        p.text("Déclic ne les mesure pas, et ne les proposera plus.", 51.0, 568.0, 500.0, 15.0, false, Left, SOFT)?;
+        for (row, (i, exe)) in s.refused.iter().enumerate().skip(s.from[1]).take(REFUSED).enumerate() {
+            let y = 598.0 + row as f32 * 46.0;
+            p.rule(51.0, y, 640.0);
+            p.text(&short(exe), 51.0, y + 12.0, 500.0, 17.0, true, Left, INK)?;
+            let r = rect(591.0, y + 9.0, 100.0, 28.0);
+            p.button("Mesurer", r, false, on(Act::Measure(i)), true)?;
+            spots.push((r, Spot::Act(Act::Measure(i))));
+        }
+    }
+
+    // Options
+    p.text("Déclic", 770.0, 167.0, 300.0, 21.0, true, Left, INK)?;
+    let stopped = "Déclic ne tourne pas en ce moment.";
+    let running = |on: &str| if s.running.is_some() { on.to_string() } else { stopped.into() };
+    for (i, (act, name, help, state)) in [
+        (Act::Widget, "Vitesse en direct", running("La petite touche au-dessus des fenêtres."), s.running.map(|r| r.1)),
+        (Act::Offer, "Proposer de nouvelles applications", "Une question par jour au plus, jamais pour un jeu.".into(), Some(s.offers)),
+        (Act::Startup, "Démarrer avec Windows", if s.startup.is_some() { "Déclic se lance à l’ouverture de session." } else { "Lance d’abord installer.ps1." }.into(), s.startup),
+        (Act::Pause, "Mettre en pause", running("Plus rien n’est mesuré, jusqu’à la reprise."), s.running.map(|r| r.0)),
+    ].into_iter().enumerate() {
+        let y = 208.0 + i as f32 * 75.0;
+        p.rule(770.0, y, 459.0);
+        p.text(name, 770.0, y + 13.0, 390.0, 17.0, true, Left, INK)?;
+        p.text(&help, 770.0, y + 37.0, 390.0, 15.0, false, Left, SOFT)?;
+        switch(p, 1183.0, y + 24.0, state == Some(true), state.is_some(), on(act));
+        if state.is_some() {
+            spots.push((rect(770.0, y + 4.0, 459.0, 68.0), Spot::Act(act)));
+        }
+    }
+    p.rule(770.0, 508.0, 459.0);
+
+    p.text("Tes données", 770.0, 536.0, 300.0, 21.0, true, Left, INK)?;
+    p.text("Elles restent sur ce PC : des totaux, jamais ton texte.", 770.0, 568.0, 459.0, 15.0, false, Left, SOFT)?;
+    let r = rect(770.0, 604.0, 170.0, 34.0);
+    p.button("Ouvrir le dossier", r, false, on(Act::Folder), true)?;
+    spots.push((r, Spot::Act(Act::Folder)));
+    Ok(())
+}
+
+fn short(exe: &str) -> String {
+    let name = app_name(exe);
+    if name.chars().count() > 34 { name.chars().take(33).chain(['…']).collect() } else { name }
+}
+
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// Roue dentée des réglages.
+pub fn gear(p: &Pen, r: D2D_RECT_F, lit: bool) {
+    p.boxed(D2D_RECT_F { top: r.top + 3.0, bottom: r.bottom + 3.0, ..r }, 6.0, if lit { INK } else { EDGE });
+    p.boxed(r, 6.0, LEVELS[0].0);
+    let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    for i in 0..4 {
+        let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        p.line(D2D_POINT_2F { x: x - 8.5 * cos, y: y - 8.5 * sin }, D2D_POINT_2F { x: x + 8.5 * cos, y: y + 8.5 * sin }, 3.4);
+    }
+    p.dot(D2D_POINT_2F { x, y }, 6.2, INK);
+    p.dot(D2D_POINT_2F { x, y }, 2.6, LEVELS[0].0);
+}

@@ -107,7 +107,7 @@ for name, folder in cases.items():
         win32gui.PostMessage(h, win32con.WM_LBUTTONDOWN, 1, int(oy + y * s) << 16 | int(ox + x * s)); time.sleep(.25)
         shot(h, tmp / f"{name}-{to}.png")
     if name in ("premier-jour", "vide", "ancienne", "trois-jours", "mois", "an"):
-        click(1179, 47, "historique")
+        click(1141, 47, "historique")
     if name == "mois":
         click(95 + 27.5 * 37.8, 430, "jour-passe")   # avant-veille
         click(1067, 47, "retour"); click(1088, 47, "un-an"); click(95 + 50.5 * 21.8, 430, "semaine")

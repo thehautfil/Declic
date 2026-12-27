@@ -44,13 +44,25 @@ fn now() -> u64 {
 pub fn layout() -> Layout {
     let scan = |c: char| unsafe {
         let n = VkKeyScanExW(c as u16, GetKeyboardLayout(0));
-        (n != -1).then_some(n as u8)
+        // Avec Ctrl ou Alt (AltGr) : un raccourci de certaines dispositions, pas le geste habituel.
+        (n != -1 && n >> 8 & 6 == 0).then_some(n as u8)
     };
+    // La touche morte elle-même : `^` seul peut se trouver ailleurs, par exemple sur AltGr + 9.
+    let dead_key = |c: char| (1..0x57u32).find_map(|code| unsafe {
+        let vk = MapVirtualKeyExW(code, MAPVK_VSC_TO_VK, GetKeyboardLayout(0));
+        [0u8, 0x80].into_iter().find_map(|shift| {
+            let mut state = [0u8; 256];
+            state[VK_SHIFT.0 as usize] = shift;
+            let mut b = [0u16; 4];
+            // 4 : ne modifie pas l'état du clavier.
+            (vk != 0 && ToUnicodeEx(vk, code, &state, &mut b, 4, GetKeyboardLayout(0)) < 0 && b[0] == c as u16).then_some(vk as u8)
+        })
+    });
     let mut l: Layout = ('a'..='z').chain('A'..='Z').chain("éèàùç'-,;:!?.âêîôûëïÔ".chars()).filter_map(|c| Some((c, (None, scan(c)?)))).collect();
     for (dead, pairs) in [('^', ["âa", "êe", "îi", "ôo", "ûu", "ÔO"].as_slice()), ('¨', &["ëe", "ïi"])] {
         for p in pairs {
             let mut c = p.chars();
-            if let (Some(whole), Some(base), Some(dead)) = (c.next(), c.next().and_then(scan), scan(dead)) {
+            if let (Some(whole), Some(base), Some(dead)) = (c.next(), c.next().and_then(scan), dead_key(dead).or_else(|| scan(dead))) {
                 l.entry(whole).or_insert((Some(dead), base));
             }
         }

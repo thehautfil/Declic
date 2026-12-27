@@ -19,7 +19,7 @@ const W: i32 = 124;
 const H: i32 = 74;
 const LIP: i32 = 4;
 /// Dessiné plus grand puis réduit : GDI ne lisse pas les formes.
-const SCALE: i32 = 3;
+pub const SCALE: i32 = 3;
 const LIT: u32 = 0xF7FAF8;
 
 /// Ce que montre la touche.
@@ -77,6 +77,13 @@ fn file(folder: &Path) -> PathBuf {
 
 pub fn is_open() -> bool {
     with(|_| ()).is_some()
+}
+
+/// Place occupée à l'écran.
+pub fn area() -> Option<RECT> {
+    let window = with(|s| s.window)?;
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(window, &mut r) }.ok().map(|_| r)
 }
 
 /// Rouvre le widget s'il était affiché la dernière fois.
@@ -165,11 +172,11 @@ fn place(h: HWND, at: Option<(i32, i32)>) {
     }
 }
 
-fn ink(c: u32) -> COLORREF {
+pub fn ink(c: u32) -> COLORREF {
     COLORREF((c & 0xFF) << 16 | c & 0xFF00 | c >> 16)
 }
 
-unsafe fn fill(dc: HDC, r: RECT, c: u32) {
+pub unsafe fn fill(dc: HDC, r: RECT, c: u32) {
     unsafe {
         let b = CreateSolidBrush(ink(c));
         FillRect(dc, &r, b);
@@ -177,7 +184,7 @@ unsafe fn fill(dc: HDC, r: RECT, c: u32) {
     }
 }
 
-unsafe fn text(dc: HDC, s: &str, r: RECT, size: i32, face: PCWSTR, c: u32) {
+pub unsafe fn text(dc: HDC, s: &str, r: RECT, size: i32, face: PCWSTR, c: u32, align: DRAW_TEXT_FORMAT) {
     unsafe {
         let f = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET.0 as u32, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, face);
         let old = SelectObject(dc, f);
@@ -185,7 +192,7 @@ unsafe fn text(dc: HDC, s: &str, r: RECT, size: i32, face: PCWSTR, c: u32) {
         SetBkMode(dc, TRANSPARENT);
         let mut s: Vec<u16> = s.encode_utf16().collect();
         let mut r = r;
-        DrawTextW(dc, &mut s, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+        DrawTextW(dc, &mut s, &mut r, align | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
         SelectObject(dc, old);
         let _ = DeleteObject(f);
     }
@@ -214,8 +221,8 @@ unsafe fn paint(h: HWND, face: Face) {
         fill(dc, RECT { left: 0, top: 0, right: w, bottom: hh }, EDGE);
         fill(dc, RECT { left: 0, top: 0, right: w, bottom: hh - px(LIP) }, bg);
         let row = |top: i32, bottom: i32| RECT { left: 0, top: px(top), right: w, bottom: px(bottom) };
-        text(dc, &number, row(5, 45), px(34), w!("Rethink Sans SemiBold"), fg);
-        text(dc, label, row(44, 62), px(13), w!("Rethink Sans"), soft);
+        text(dc, &number, row(5, 45), px(34), w!("Rethink Sans SemiBold"), fg, DT_CENTER);
+        text(dc, label, row(44, 62), px(13), w!("Rethink Sans"), soft, DT_CENTER);
 
         SetStretchBltMode(screen, HALFTONE);
         let _ = SetBrushOrgEx(screen, 0, 0, None);
@@ -227,7 +234,7 @@ unsafe fn paint(h: HWND, face: Face) {
     }
 }
 
-fn mouse(l: LPARAM) -> POINT {
+pub fn mouse(l: LPARAM) -> POINT {
     POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: (l.0 >> 16 & 0xFFFF) as i16 as i32 }
 }
 

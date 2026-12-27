@@ -143,6 +143,12 @@ pub fn app_name(exe: &str) -> String {
         "vscodium" => "VSCodium".into(),
         "msedge" => "Edge".into(),
         "winword" => "Word".into(),
+        "excel" => "Excel".into(),
+        "powerpnt" => "PowerPoint".into(),
+        "olk" | "outlook" => "Outlook".into(),
+        "onenote" => "OneNote".into(),
+        "ms-teams" | "teams" => "Teams".into(),
+        "notepad" => "Bloc-notes".into(),
         "windowsterminal" => "Terminal".into(),
         "powershell" | "pwsh" => "PowerShell".into(),
         _ => {

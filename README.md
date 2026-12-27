@@ -4,7 +4,7 @@ Journal de frappe automatique pour Windows : combien tu écris, à quelle vitess
 
 ![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
 
-Un seul programme d'environ 790 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
+Un seul programme d'environ 850 Ko, sans dépendance, avec une icône « D » près de l'horloge. Elle est **bleue** quand le clavier est écouté, **grise** sinon. Seuls des totaux sont enregistrés, sur ton PC : jamais le texte tapé.
 
 ## Installation
 
@@ -15,14 +15,14 @@ powershell -ExecutionPolicy Bypass -File installer.ps1
 Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et le fait démarrer avec Windows. Le relancer après une compilation met la version installée à jour. S'il trouve WinWPM, l'ancien nom de Déclic, il reprend son journal et ses applications autorisées, puis le remplace.
 
 - **Sur un autre PC** : copier seulement `declic.exe` et `installer.ps1` dans un même dossier, puis lancer la commande. Ni Rust ni Python ne sont nécessaires.
-- **Suspendre le démarrage** : Gestionnaire des tâches → *Applications de démarrage* → Déclic → Désactiver.
+- **Suspendre le démarrage** : roue des réglages → **Démarrer avec Windows**. C'est le même interrupteur que dans le Gestionnaire des tâches, et une mise à jour ne le change pas.
 - **Désinstaller** : même commande avec `-Desinstaller` à la fin. Le journal est conservé.
 
 ## Utilisation
 
 1. L'icône « D » apparaît près de l'horloge, éventuellement sous la flèche `^`.
-2. Au départ, **aucune application n'est mesurée**. Va dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
-3. Le détail par touche, qui remplit le clavier coloré et les progrès, est activé d'office. Décoche **Avec le détail par touche** dans le même menu pour ne garder que la vitesse. Les navigateurs et les terminaux n'ont jamais ce détail.
+2. Au départ, **aucune application n'est mesurée**. Utilise tes applications : Déclic te proposera de les mesurer. Pour ne pas attendre, va dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
+3. Le détail par touche, qui remplit le clavier coloré et les progrès, est activé d'office. Décoche **Avec le détail par touche** dans le même menu, ou coupe-le dans les réglages, pour ne garder que la vitesse. Les navigateurs et les terminaux n'ont jamais ce détail.
 4. La mesure démarre et s'arrête seule. **Clic gauche** sur l'icône : l'écran « Aujourd'hui ».
 
 ## L'écran « Aujourd'hui »
@@ -74,12 +74,30 @@ Le bouton **Historique** montre ta vitesse jour par jour sur 30 jours, ou semain
 - Un jour de moins d'une minute d'écriture reste consultable, mais n'a pas de point sur la courbe.
 - Sur un jour passé, le clavier montre les temps de ce jour-là. Aujourd'hui, il montre les temps depuis le début.
 
+## Les réglages
+
+![La page Réglages, avec des données d'exemple](assets/reglages.png)
+
+La roue, en haut à droite de l'écran « Aujourd'hui », ouvre les réglages : les applications mesurées, celles que tu as refusées, la vitesse en direct, le démarrage avec Windows, la pause et le dossier des données. Une application retirée passe dans les refusées et n'est plus écoutée aussitôt.
+
+### « Mesurer dans… ? »
+
+![La carte qui propose de mesurer une application](assets/carte.png)
+
+Quand tu utilises une application qui n'est pas encore mesurée, une petite carte te le propose en bas à droite. Elle ne prend jamais le focus : seul un clic y répond.
+
+- Elle vient après 5 minutes d'utilisation dans la journée. Déclic n'écoute pas le clavier dans cette application, il ne sait donc pas si tu y écris : il regarde seulement laquelle est devant, et si le PC a servi depuis moins d'une minute. Ce temps reste en mémoire, il n'est jamais enregistré.
+- Une question par jour au plus. **Non** : elle ne revient plus. Sans réponse, elle disparaît après 25 secondes et revient un autre jour, trois fois au plus.
+- Jamais pour un jeu connu de Windows ou installé dans un dossier de jeux, un gestionnaire de mots de passe, un programme de Windows, un installateur, ni pendant un plein écran.
+- **Proposer de nouvelles applications**, dans les réglages, coupe ces questions.
+
 ## Tes données
 
-Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : clic droit sur le « D » → **Ouvrir le dossier des données**. Chaque PC a son propre journal.
+Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : roue des réglages → **Ouvrir le dossier**, ou clic droit sur le « D ». Chaque PC a son propre journal.
 
 - `journal.db` : tes totaux (SQLite). Si son format change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`, puis `journal.ancien-2.db`).
 - `applications.txt` : les applications autorisées, modifiable à la main.
+- `propositions.txt` : les applications refusées, et celles déjà proposées sans réponse.
 - `widget.txt` : la place de la vitesse en direct.
 
 ## Ce qui est protégé
@@ -121,6 +139,8 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
 
+`tests\reel\reglages.py` vérifie les réglages et la carte. Il ouvre quelques fenêtres pendant une minute, sans simuler de touches, et s'arrête si une autre passe devant.
+
 `tests\reel\widget.py` vérifie la fenêtre du widget (déplacement, focus, position), sans simuler de touches.
 
 La version `essai` accepte les touches simulées : ne jamais l'utiliser au quotidien.
@@ -128,11 +148,13 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | Fichier | Rôle |
 |---|---|
 | `src/policy.rs` | Où la mesure est permise |
+| `src/propose.rs`, `src/card.rs` | Quand proposer une application, et la carte qui pose la question |
 | `src/capture.rs` | Attente des touches jusqu'à confirmation du champ |
 | `src/field.rs` | Lecture du champ actif auprès de Windows |
 | `src/stats.rs`, `src/store.rs` | Totaux et journal |
 | `src/day.rs`, `src/history.rs` | Contenu d'une journée et de l'historique |
 | `src/screen.rs` | Dessin de l'écran et navigation |
+| `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
 | `assets/mots.txt`, `assets/citations.txt` | Textes des exercices |
 | `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |

@@ -1,6 +1,8 @@
 //! L'écran « Aujourd'hui », les jours passés et l'historique, dessinés par Windows (Direct2D) sans moteur web.
 //! Il tourne dans un processus à part : fermer la fenêtre rend toute la mémoire.
 
+#[path = "settings.rs"]
+mod settings;
 #[path = "training.rs"]
 mod training;
 
@@ -33,7 +35,7 @@ const TIMER_DRILL: usize = 2;
 const W: f32 = 1280.0;
 const H: f32 = 780.0;
 
-const GROUND: u32 = 0xC6D3CE;
+pub const GROUND: u32 = 0xC6D3CE;
 pub const INK: u32 = 0x17302C;
 pub const SOFT: u32 = 0x405A55;
 const RULE: u32 = 0x9DB1AA;
@@ -62,6 +64,7 @@ enum Page {
     Train,
     Drill,
     Result,
+    Settings,
 }
 
 /// Ce qui réagit à la souris.
@@ -73,6 +76,7 @@ enum Spot {
     Point(usize),
     Start(Drill),
     NextGoal,
+    Act(settings::Act),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -106,6 +110,7 @@ struct Screen {
     past: store::Past,
     history: history::View,
     training: training::Training,
+    settings: settings::Settings,
     /// Pages voisines, pour les flèches.
     around: [Option<Page>; 2],
     /// Zones actives, en coordonnées de la maquette.
@@ -340,6 +345,12 @@ impl Screen {
                 self.date = if self.page == Page::Train { "Exercices" } else { "Exercice terminé" }.into();
                 return self.load_training();
             }
+            Page::Settings => {
+                self.error = None;
+                self.around = [None; 2];
+                self.date = "Réglages".into();
+                return self.load_settings();
+            }
             Page::Day(d) if d < today => d,
             _ => {
                 self.page = Page::Today;
@@ -417,6 +428,7 @@ impl Screen {
             }
             Some(Spot::Start(drill)) => self.start(drill),
             Some(Spot::NextGoal) => self.next_goal(),
+            Some(Spot::Act(act)) => self.act(act),
             Some(Spot::Key(_)) | None => {}
         }
     }
@@ -457,7 +469,7 @@ impl Screen {
             return training::draw_session(&mut p, &self.training, &self.labels);
         }
         let wide = p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
-        let training = matches!(self.page, Page::Train | Page::Result);
+        let training = matches!(self.page, Page::Train | Page::Result | Page::Settings);
         for (i, name) in ["‹", "›"].into_iter().enumerate().filter(|_| !training) {
             let r = rect(51.0 + wide + 16.0 + i as f32 * 34.0, 34.0, 28.0, 26.0);
             let to = self.around[i].map(Spot::Go);
@@ -466,6 +478,12 @@ impl Screen {
         }
         let shown = match self.page { Page::History { year, .. } => Some(year), _ => None };
         let mut left = 1229.0;
+        if self.page == Page::Today {
+            let r = rect(left - 30.0, 34.0, 30.0, 26.0);
+            settings::gear(&p, r, on(Spot::Go(Page::Settings)));
+            self.spots.push((r, Spot::Go(Page::Settings)));
+            left -= 38.0;
+        }
         for (name, w, page, pressed) in [
             ("Aujourd’hui", 104.0, Page::Today, false),
             ("1 an", 58.0, Page::History { year: true, end: None }, shown == Some(true)),
@@ -491,6 +509,7 @@ impl Screen {
         }
         match self.page {
             Page::Train => return training::draw_choice(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
+            Page::Settings => return settings::draw(&mut p, &self.settings, self.hover, &mut self.spots),
             Page::Result => return training::draw_result(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
             _ => {}
         }
@@ -503,7 +522,7 @@ impl Screen {
             } else if self.any_app {
                 "La mesure démarre seule dès que tu écris dans une application autorisée."
             } else {
-                "Va dans l’application où tu écris, fais un clic droit sur le « D » près de l’horloge, puis choisis « Mesurer dans… »."
+                "Va dans l’application où tu écris, fais un clic droit sur le « D » près de l’horloge, puis choisis « Mesurer dans… ». Déclic te la proposera aussi de lui-même."
             };
             p.text(help, 51.0, 122.0, 1100.0, 19.0, false, Left, SOFT)?;
         } else {
@@ -883,8 +902,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         // La minuterie sert au changement de jour ; pendant la frappe, la mesure prévient.
         WM_TIMER | MSG_REFRESH => {
-            // En direct, seule la page du jour change.
-            if !unsafe { IsIconic(h) }.as_bool() && (m == WM_TIMER || with(|s| s.page == Page::Today) == Some(true)) {
+            // En direct, seules la page du jour et les réglages changent.
+            if !unsafe { IsIconic(h) }.as_bool() && (m == WM_TIMER || with(|s| matches!(s.page, Page::Today | Page::Settings)) == Some(true)) {
                 with(Screen::load);
                 redraw();
             }
@@ -907,7 +926,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         s.stop();
                         s.load();
                     }
-                    Page::Train | Page::Result => s.go(Page::Today),
+                    Page::Train | Page::Result | Page::Settings => s.go(Page::Today),
                     _ => return false,
                 }
                 true
@@ -949,7 +968,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
             error: None, date: String::new(), labels, spots: vec![], hover: None,
-            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), around: [None; 2],
+            page: Page::Today, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), around: [None; 2],
         };
         screen.load();
         SCREEN.with(|s| *s.borrow_mut() = Some(screen));

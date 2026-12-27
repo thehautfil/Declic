@@ -45,11 +45,22 @@ def rows(sql):
     if not (data / "journal.db").exists(): return [(0,)]
     c = sqlite3.connect(data / "journal.db"); r = c.execute(sql).fetchall(); c.close(); return r
 
+# Un identifiant de disposition tient sur 64 bits : sans ces types, certains sont tronqués et aucune touche n'est trouvée.
+user.GetKeyboardLayout.restype = ctypes.c_void_p; user.VkKeyScanExW.argtypes = [ctypes.c_wchar, ctypes.c_void_p]
+user.ToUnicodeEx.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_char_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
 LAYOUT = user.GetKeyboardLayout(0); DEAD = {"â": "a", "ê": "e", "î": "i", "ô": "o", "û": "u"}
+def dead(c):
+    """Touche morte, avec 256 en plus s'il faut Maj."""
+    for code in range(1, 0x57):
+        vk = user.MapVirtualKeyExW(code, 1, ctypes.c_void_p(LAYOUT)); b = ctypes.create_unicode_buffer(5)
+        for shift in (0, 1):
+            keys_ = bytearray(256); keys_[16] = 128 * shift
+            if vk and user.ToUnicodeEx(vk, code, bytes(keys_), b, 4, 4, LAYOUT) < 0 and b.value[:1] == c: return vk | shift << 8
+    raise SystemExit(f"INVALIDE : pas de touche morte {c} sur ce clavier")
 def keys(c):
-    if c in DEAD: return [user.VkKeyScanExW(ord("^"), LAYOUT) & 255, user.VkKeyScanExW(ord(DEAD[c]), LAYOUT) & 255]
+    if c in DEAD: return [dead("^") & 255, user.VkKeyScanExW(DEAD[c], LAYOUT) & 255]
     if c == "ë" or c == "ï": return None          # demande Maj, impossible à envoyer à une seule fenêtre
-    return [user.VkKeyScanExW(ord(c), LAYOUT) & 255]
+    return [user.VkKeyScanExW(c, LAYOUT) & 255]
 def state():
     """Version d'essai : le titre donne la position et ce qui reste à taper."""
     at, bar, rest = win32gui.GetWindowText(h).partition("|"); return (int(at), rest) if bar else (-1, "")
@@ -96,7 +107,7 @@ if "--clavier" in sys.argv:
         while time.time() < end and (rest := text()):
             if win32gui.GetForegroundWindow() != h: raise SystemExit("fenêtre de test plus au premier plan : essai arrêté")
             at = state()[0]; c = rest[0]; two = {**{k: "^" + v for k, v in DEAD.items()}, "ë": "¨e", "ï": "¨i"}.get(c, c); n += 1
-            for k in two: real(user.VkKeyScanExW(ord(k), LAYOUT)); time.sleep(.05)
+            for k in two: real(dead(k) if k in "^¨" else user.VkKeyScanExW(k, LAYOUT)); time.sleep(.05)
             moved(at)
         return n
     def finish():
@@ -124,7 +135,7 @@ press(win32con.VK_ESCAPE); time.sleep(.6); shot("resultat")
 r = rows("SELECT kind, chars, missed, active_ms FROM exercises"); check("bilan gardé", len(r) == 1 and r[0][0] == 0, str(r)); check("fautes comptées juste", r[0][2] == faults, f"{r[0][2]} pour {faults}")
 check("rien dans la frappe normale", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
 g = rows("SELECT first, second, start_ms, target_ms, daily FROM goals"); check("un seul objectif, sur une touche ralentie", len(g) == 1 and g[0][4] == 0, str(g))
-press(win32con.VK_ESCAPE); time.sleep(.4); shot("objectif"); click(1069, 47); shot("choix")
+press(win32con.VK_ESCAPE); time.sleep(.4); shot("objectif"); click(1031, 47); shot("choix")
 
 click(150, 481); first = text(); word = first.split()[0]; press(ord("W") if word[0] != "w" else ord("X")); time.sleep(.2)
 check("mots : une faute n'avance pas", text().split()[0] == word); shot("mots-faute"); write(3, wrong=6, words=True); shot("mots")

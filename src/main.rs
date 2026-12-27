@@ -2,8 +2,10 @@
 //! Hors de celles-ci, le clavier n'est pas écouté du tout.
 #![cfg_attr(not(feature = "essai"), windows_subsystem = "windows")]
 
+mod card;
 mod field;
 mod screen;
+mod system;
 mod widget;
 
 use std::{
@@ -21,9 +23,10 @@ use windows::{
 use widget::Face;
 use declic::{
     capture::{Gate, Key, Outcome, classify},
-    day::day_number,
+    day::{app_name, day_number},
     live::Live,
     policy::{self, Approved, Mode},
+    propose::{self, Offers, Tally},
     stats::{Totals, wpm},
     store,
 };
@@ -34,6 +37,14 @@ const MSG_TRAY: u32 = WM_APP + 1;
 const MSG_FIELD: u32 = WM_APP + 2;
 /// L'écran demande les derniers chiffres.
 const MSG_FLUSH: u32 = WM_APP + 3;
+/// L'écran a changé les listes d'applications.
+const MSG_LISTS: u32 = WM_APP + 4;
+/// L'écran demande l'état, ou change la pause ou le widget. Rien d'autre ne se commande par message.
+const MSG_STATE: u32 = WM_APP + 5;
+/// Réponse à `MSG_STATE`.
+const STATE_ALIVE: isize = 1;
+const STATE_PAUSED: isize = 2;
+const STATE_WIDGET: isize = 4;
 /// Nom de la fenêtre invisible qui mesure.
 const NAME: PCWSTR = if ESSAI { w!("Declic-essai") } else { w!("Declic") };
 const TIMER_CHECK: usize = 1;
@@ -73,6 +84,14 @@ struct App {
     window: HWND,
     folder: PathBuf,
     approved: Approved,
+    offers: Offers,
+    tally: Tally,
+    /// Chemin de l'application au premier plan, si elle peut être proposée.
+    candidate: Option<String>,
+    /// Dernier passage du compteur de temps.
+    counted: u64,
+    /// Application dont la carte est affichée.
+    asking: Option<String>,
     paused: bool,
     armed: Option<Armed>,
     /// Dernière fenêtre évaluée.
@@ -104,23 +123,84 @@ impl App {
         self.clock.elapsed().as_millis() as u64
     }
 
-    fn list_path(&self) -> PathBuf {
-        self.folder.join("applications.txt")
-    }
-
     fn journal(&self) -> PathBuf {
         self.folder.join("journal.db")
     }
 
     fn reload(&mut self) {
         // Fichier absent ou illisible : aucune application autorisée.
-        self.approved = Approved::parse(&fs::read_to_string(self.list_path()).unwrap_or_default());
+        (self.approved, self.offers) = propose::load(&self.folder);
+        // Déjà réglé ailleurs, dans l'écran ou le menu : la carte n'a plus de question.
+        if self.asking.as_ref().is_some_and(|e| self.approved.0.contains_key(e) || self.offers.refused.contains(e)) {
+            self.asking = None;
+            card::close();
+        }
+    }
+
+    /// Change les listes sur le disque, puis en mémoire.
+    fn edit(&mut self, change: impl FnOnce(&mut Approved, &mut Offers)) -> bool {
+        let done = propose::edit(&self.folder, change);
+        self.reload();
+        if let Err(e) = &done {
+            alert(&format!("Impossible d'enregistrer la liste des applications : {e}"));
+        }
+        done.is_ok()
+    }
+
+    /// Compte le temps passé devant une application non mesurée, puis pose la question.
+    fn count(&mut self) {
+        let now = self.now();
+        let gap = (now - self.counted).min(3 * WATCH_MS as u64);
+        self.counted = now;
+        let Some(path) = self.candidate.clone() else { return };
+        let (exe, day) = (policy::exe_name(&path), local_day());
+        if system::idle_ms() > propose::IDLE_MS || !self.offers.may_ask(&exe, day) || !system::quiet_desktop() {
+            return;
+        }
+        if self.tally.add(&exe, day, gap) < ask_after() {
+            return;
+        }
+        // Le titre a pu changer sans changer de fenêtre, par exemple vers un coffre.
+        let front = unsafe { GetForegroundWindow() };
+        let title = field::window_title(front);
+        self.reload();
+        let verdict = policy::judge_window(Some(&path), &title, false, self.paused, &self.approved);
+        if !propose::eligible(&path, verdict) || !self.offers.may_ask(&exe, day) {
+            return;
+        }
+        self.candidate = None;
+        if system::known_game(&path) {
+            return;
+        }
+        // Notée avant d'être posée : sans écriture possible, mieux vaut se taire que revenir sans cesse.
+        if propose::edit(&self.folder, |_, o| o.ask(&exe, day)).is_err() {
+            return;
+        }
+        self.reload();
+        let detail = if policy::forced_counts(&exe) { "Vitesse seulement, jamais ton texte." } else { "Vitesse et touches lentes, jamais ton texte." };
+        if card::open(front, &app_name(&exe), detail).is_ok() {
+            self.asking = Some(exe);
+        }
+    }
+
+    /// Réponse à la carte.
+    fn answer(&mut self, yes: bool) {
+        let Some(exe) = self.asking.take() else { return };
+        self.edit(|a, o| if yes { allow(a, o, &exe) } else { o.refuse(&exe) });
+        self.look();
+        notify_screen();
+    }
+
+    fn state(&self) -> isize {
+        STATE_ALIVE | if self.paused { STATE_PAUSED } else { 0 } | if widget::is_open() { STATE_WIDGET } else { 0 }
     }
 
     /// Réévalue la fenêtre au premier plan : écoute, ou coupe l'écoute.
     fn look(&mut self) {
         let front = unsafe { GetForegroundWindow() };
         self.front = front.0 as isize;
+        self.candidate = None;
+        self.counted = self.now();
         let mut pid = 0;
         let thread = unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
         if thread != 0 && pid == unsafe { GetCurrentProcessId() } {
@@ -137,6 +217,11 @@ impl App {
         }
         #[cfg(feature = "essai")]
         eprintln!("fenetre {} -> {verdict:?}", path.as_deref().map(policy::exe_name).unwrap_or_default());
+        self.candidate = path.clone().filter(|p| propose::eligible(p, verdict) && self.offers.may_ask(&policy::exe_name(p), local_day()));
+        // Un jeu ou un coffre passe devant : la question attendra.
+        if verdict.is_err_and(|d| matches!(d, policy::Denied::Game | policy::Denied::Secrets)) {
+            card::close();
+        }
         let (Ok(mode), Some(path)) = (verdict, path) else { return self.disarm() };
         let exe = policy::exe_name(&path);
         if let Some(a) = &mut self.armed {
@@ -295,10 +380,8 @@ impl App {
         if self.save_error.is_some() {
             self.totals.restore(t);
             self.schedule_save();
-        } else if let Some(h) = screen::visible() {
-            unsafe {
-                let _ = PostMessageW(h, screen::MSG_REFRESH, WPARAM(0), LPARAM(0));
-            }
+        } else {
+            notify_screen();
         }
     }
 
@@ -355,17 +438,16 @@ impl App {
             CMD_APPROVE | CMD_DETAIL => {
                 let Some((path, _)) = &self.seen else { return };
                 let exe = policy::exe_name(path);
-                let map = &mut self.approved.0;
-                match (cmd, map.get(&exe).copied()) {
-                    (CMD_APPROVE, Some(_)) => { map.remove(&exe); }
-                    (CMD_APPROVE, None) => { map.insert(exe.clone(), policy::default_mode(&exe)); }
-                    (_, Some(Mode::Full)) => { map.insert(exe, Mode::Counts); }
-                    (_, Some(Mode::Counts)) => { map.insert(exe, Mode::Full); }
+                self.edit(|a, o| match (cmd, a.0.get(&exe).copied()) {
+                    (CMD_APPROVE, Some(_)) => {
+                        a.0.remove(&exe);
+                        o.refuse(&exe);
+                    }
+                    (CMD_APPROVE, None) => allow(a, o, &exe),
+                    (_, Some(Mode::Full)) => { a.0.insert(exe, Mode::Counts); }
+                    (_, Some(Mode::Counts)) => { a.0.insert(exe, Mode::Full); }
                     _ => {}
-                }
-                if let Err(e) = fs::write(self.list_path(), self.approved.to_text()) {
-                    alert(&format!("Impossible d'enregistrer la liste des applications : {e}"));
-                }
+                });
             }
             CMD_SCREEN => self.open_screen(),
             CMD_PAUSE => {
@@ -382,6 +464,36 @@ impl App {
             _ => {}
         }
         self.look();
+        notify_screen();
+    }
+}
+
+/// Autorise une application, avec le mode qui lui convient.
+fn allow(a: &mut Approved, o: &mut Offers, exe: &str) {
+    a.0.insert(exe.into(), policy::default_mode(exe));
+    o.forget(exe);
+}
+
+/// La carte a reçu un clic. Appel direct : la réponse ne passe par aucun message.
+fn answered(yes: bool) {
+    with_app(|a| a.answer(yes));
+}
+
+/// Temps d'utilisation avant la question ; raccourci par les essais.
+fn ask_after() -> u64 {
+    #[cfg(feature = "essai")]
+    if let Some(ms) = std::env::var("DECLIC_ESSAI_PROPOSER").ok().and_then(|v| v.parse().ok()) {
+        return ms;
+    }
+    propose::ASK_MS
+}
+
+/// L'écran, s'il est affiché, relit ce qui vient de changer.
+fn notify_screen() {
+    if let Some(h) = screen::visible() {
+        unsafe {
+            let _ = PostMessageW(h, screen::MSG_REFRESH, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -516,9 +628,24 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 TIMER_SAVE => a.save(),
                 TIMER_IDLE => a.rest(),
                 _ if unsafe { GetForegroundWindow() }.0 as isize != a.front => a.look(),
-                _ => {}
+                _ => a.count(),
             });
             return LRESULT(0);
+        }
+        MSG_LISTS => {
+            with_app(|a| {
+                a.reload();
+                a.look();
+            });
+            return LRESULT(0);
+        }
+        MSG_STATE => {
+            return LRESULT(with_app(|a| {
+                if [CMD_PAUSE, CMD_WIDGET].contains(&w.0) {
+                    a.command(w.0);
+                }
+                a.state()
+            }).unwrap_or(0));
         }
         MSG_FLUSH => {
             with_app(App::save);
@@ -622,7 +749,7 @@ fn main() -> windows::core::Result<()> {
             .expect("fil de contrôle");
 
         let mut app = App {
-            window, folder, approved: Approved::default(), paused: false, armed: None, front: 0, seen: None,
+            window, folder, approved: Approved::default(), offers: Offers::default(), tally: Tally::default(), candidate: None, counted: 0, asking: None, paused: false, armed: None, front: 0, seen: None,
             gate: Gate::default(), totals: Totals::default(), live: Live::default(), shown_at: 0, down: [false; 256], checks,
             clock: Instant::now(), save_timer: false, save_error: None, icons: [icon(false), icon(true)],
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
