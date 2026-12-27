@@ -82,6 +82,8 @@ pub struct Raw {
     pub keys: Vec<(u8, u64, u64, u64)>,
     /// (première, seconde, frappes, durée totale), même période.
     pub pairs: Vec<(u8, u8, u64, u64)>,
+    /// Du détail existe pour une autre disposition du clavier.
+    pub elsewhere: bool,
 }
 
 /// En dessous, une moyenne par touche ne veut rien dire.

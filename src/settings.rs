@@ -3,7 +3,7 @@
 use super::{Align::*, Pick, BLANK, EDGE, INK, LEVELS, Page, Pen, RULE, SOFT, Screen, Spot, rect};
 use crate::system;
 use std::path::PathBuf;
-use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}, export, store, words::Book};
+use declic::{day::app_name, policy::{self, Approved, Denied, Mode}, propose::{self, Offers}, export, keymap, store, words::Book};
 use windows::{Win32::{Foundation::*, Graphics::Direct2D::Common::*, UI::{Shell::ShellExecuteW, WindowsAndMessaging::*}}, core::{Result, w}};
 
 /// Lignes par page de chaque liste.
@@ -187,8 +187,12 @@ impl Screen {
                 return;
             }
         };
-        let label = |vk: u8| self.labels.get(&vk).filter(|l| !l.is_empty()).cloned().unwrap_or(format!("touche {vk}"));
-        let done = export::files(&self.folder.join("journal.db"), &Book::load(&self.folder), super::local_minute, label)
+        // Chaque touche porte le nom qu'elle a dans sa disposition, si Windows la connaît encore.
+        let known: std::collections::HashMap<_, _> = keymap::installed().into_iter().chain([keymap::of_thread(0)])
+            .map(|k| (keymap::id(k), (keymap::name(k), keymap::labels(k)))).collect();
+        let label = |layout: i64, vk: u8| known.get(&layout).and_then(|k| k.1.get(&vk)).filter(|l| !l.is_empty()).cloned().unwrap_or(format!("touche {vk}"));
+        let name = |layout: i64| known.get(&layout).map_or(format!("autre {:04x}", layout & 0xFFFF), |k| k.0.clone());
+        let done = export::files(&self.folder.join("journal.db"), &Book::load(&self.folder), super::local_minute, self.layout, label, name)
             .and_then(|f| export::write(&parent, self.today, &f));
         match done {
             Ok(to) => self.settings.note = Some(format!("Exporté dans « {} ».", to.display())),

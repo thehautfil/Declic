@@ -19,7 +19,7 @@ impl Screen {
         let end = (monday + 6).min(today);
         let days: Vec<i64> = (end - SPAN + 1..=end + 1).map(|d| utc_minute(d, 0)).collect();
         self.load_training();
-        match store::history(&self.folder.join("journal.db"), &days, end) {
+        match store::history(&self.folder.join("journal.db"), self.layout, &days, end) {
             Ok((raw, first)) => {
                 let first = first.map(super::local_day);
                 self.weekly = Weekly { view: week::view(&raw, monday, today), fresh: monday >= week::latest(today) };

@@ -30,7 +30,7 @@ use declic::{
     exercise::{Drill, Lang},
     history::{self, MONTH, Point, SPAN, Trend, YEAR},
     policy::Approved,
-    store,
+    keymap, store,
 };
 
 pub static FONT: &[u8] = include_bytes!("../assets/RethinkSans.ttf");
@@ -136,6 +136,8 @@ struct Screen {
     error: Option<String>,
     date: String,
     labels: HashMap<u8, String>,
+    /// Disposition du clavier dont on montre les mesures, voir `keymap`.
+    layout: i64,
     page: Page,
     /// Jour de la dernière lecture.
     today: i64,
@@ -219,15 +221,6 @@ fn range(day: i64) -> Range {
 fn color(c: u32) -> D2D1_COLOR_F {
     let f = |s: u32| ((c >> s) & 255) as f32 / 255.0;
     D2D1_COLOR_F { r: f(16), g: f(8), b: f(0), a: 1.0 }
-}
-
-/// Caractère produit par une touche, selon la disposition du clavier.
-fn label(vk: u32, scan: u32) -> String {
-    let mut b = [0u16; 4];
-    // 4 : ne modifie pas l'état du clavier (touches mortes).
-    let n = unsafe { ToUnicodeEx(vk, scan, &[0; 256], &mut b, 4, GetKeyboardLayout(0)) };
-    let s = String::from_utf16_lossy(&b[..n.unsigned_abs().min(1) as usize]);
-    if s.is_ascii() { s.to_uppercase() } else { s }
 }
 
 impl Ui {
@@ -419,7 +412,7 @@ impl Screen {
         self.date = long_date(day, today);
         let list = std::fs::read_to_string(self.folder.join("applications.txt")).unwrap_or_default();
         self.any_app = !Approved::parse(&list).0.is_empty();
-        match store::day(&self.folder.join("journal.db"), &range(day), past, &mut self.past) {
+        match store::day(&self.folder.join("journal.db"), self.layout, &range(day), past, &mut self.past) {
             Ok(r) => {
                 self.raw = r;
                 self.error = None;
@@ -442,7 +435,7 @@ impl Screen {
 
     fn load_history(&mut self, year: bool, end: i64) {
         let days: Vec<i64> = (end - SPAN + 1..=end + 1).map(|d| utc_minute(d, 0)).collect();
-        match store::history(&self.folder.join("journal.db"), &days, end) {
+        match store::history(&self.folder.join("journal.db"), self.layout, &days, end) {
             Ok((mut raw, first)) => {
                 self.error = None;
                 raw.first = first.map(local_day);
@@ -461,6 +454,16 @@ impl Screen {
         let (from, to) = (civil(start), civil(end));
         let with_year = |d: i64, show: bool| if show { format!("{} {}", short_date(d), civil(d).0) } else { short_date(d) };
         self.date = format!("Du {} au {}", with_year(start, from.0 != to.0), with_year(end, from.0 != to.0 || to.0 != civil(self.today).0));
+    }
+
+    /// La disposition du clavier a pu changer : autres étiquettes, autres mesures.
+    fn follow_keyboard(&mut self) {
+        let keyboard = keymap::of_thread(0);
+        self.labels = keymap::labels(keyboard);
+        self.layout = keymap::id(keyboard);
+        self.hover = None;
+        self.forget_layout();
+        self.load();
     }
 
     /// Change de page. Une page déjà affichée n'est pas relue.
@@ -656,7 +659,7 @@ impl Screen {
                 p.text(&format!("{l} : {ms}\u{a0}ms en moyenne, {} frappes, {fixes}.", number(count)), 51.0, 485.0, 860.0, 15.0, true, Left, INK)?;
             }
             None if v.keys.is_empty() => {
-                p.text(if past { "Pas assez de détail par touche ce jour-là." } else { "Tes touches se coloreront après quelques paragraphes dans une application mesurée avec le détail par touche." }, 51.0, 485.0, 860.0, 15.0, false, Left, SOFT)?;
+                p.text(if self.raw.elsewhere && !past { "Pas encore de détail avec cette disposition du clavier. Celui de l’autre est gardé." } else if past { "Pas assez de détail par touche ce jour-là." } else { "Tes touches se coloreront après quelques paragraphes dans une application mesurée avec le détail par touche." }, 51.0, 485.0, 860.0, 15.0, false, Left, SOFT)?;
             }
             None => {
                 p.text(if past { "Temps pour atteindre chaque touche, ce jour-là :" } else { "Temps pour atteindre chaque touche, depuis le début :" }, 51.0, 485.0, 420.0, 15.0, false, Left, SOFT)?;
@@ -865,7 +868,7 @@ fn board(x: f32, y: f32) -> Vec<(u8, D2D_RECT_F)> {
         let n = scans.len() as f32;
         let w = (864.0 - left - right - 7.0 * (n - 1.0)) / n;
         scans.iter().enumerate().map(move |(j, scan)| {
-            let vk = unsafe { MapVirtualKeyExW(*scan, MAPVK_VSC_TO_VK, GetKeyboardLayout(0)) } as u8;
+            let vk = unsafe { MapVirtualKeyExW(*scan, MAPVK_VSC_TO_VK, keymap::of_thread(0)) } as u8;
             (vk, rect(x + left + j as f32 * (w + 7.0), y + i as f32 * 71.0, w, 60.0))
         })
     }).collect()
@@ -1028,6 +1031,10 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 redraw();
             }
         }
+        WM_INPUTLANGCHANGE => {
+            with(Screen::follow_keyboard);
+            redraw();
+        }
         WM_ACTIVATE if w.0 & 0xFFFF != 0 => {
             // Fait écrire les chiffres en attente ; la réponse arrive par MSG_REFRESH.
             unsafe {
@@ -1082,14 +1089,10 @@ pub fn run(folder: &Path) -> Result<()> {
             return Ok(());
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let mut labels = HashMap::new();
-        for scan in ROWS.iter().flat_map(|r| r.0) {
-            let vk = MapVirtualKeyExW(*scan, MAPVK_VSC_TO_VK, GetKeyboardLayout(0));
-            labels.insert(vk as u8, label(vk, *scan));
-        }
+        let keyboard = keymap::of_thread(0);
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
-            error: None, date: String::new(), labels, spots: vec![], hover: None,
+            error: None, date: String::new(), labels: keymap::labels(keyboard), layout: keymap::id(keyboard), spots: vec![], hover: None,
             page: if welcome::needed(folder) { Page::Welcome(1) } else { Page::Today }, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), welcome: Default::default(), weekly: Default::default(), pick: None, around: [None; 2],
         };
         screen.load();

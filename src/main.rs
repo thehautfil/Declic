@@ -28,7 +28,7 @@ use declic::{
     policy::{self, Approved, Mode},
     propose::{self, Offers, Tally},
     stats::{Totals, wpm},
-    store,
+    keymap, store,
     words::{Book, Watch},
 };
 
@@ -110,8 +110,10 @@ struct App {
     live: Live,
     /// Mots difficiles : absent tant que l'option est éteinte.
     words: Option<Watch>,
-    /// Disposition du clavier connue du suivi des mots, et dernière lecture des temps habituels.
+    /// Fil de la fenêtre mesurée, et sa disposition de clavier.
+    thread: u32,
     keyboard: HKL,
+    /// Dernière lecture des temps habituels.
     habit_at: u64,
     /// Le curseur a pu bouger depuis la dernière touche écrite.
     moved: bool,
@@ -159,7 +161,7 @@ impl App {
     fn watch(&mut self) -> Watch {
         self.habit_at = self.now();
         let mut w = Watch::new(&screen::layout(self.keyboard));
-        w.set_habit(store::habit(&self.journal(), local_day() - HABIT_DAYS).unwrap_or_default());
+        w.set_habit(store::habit(&self.journal(), self.totals.layout, local_day() - HABIT_DAYS).unwrap_or_default());
         w
     }
 
@@ -180,7 +182,7 @@ impl App {
         }
         if self.clock.elapsed().as_millis() as u64 - self.habit_at > HABIT_MS {
             self.habit_at = self.now();
-            if let (Ok(h), Some(w)) = (store::habit(&self.journal(), local_day() - HABIT_DAYS), &mut self.words) {
+            if let (Ok(h), Some(w)) = (store::habit(&self.journal(), self.totals.layout, local_day() - HABIT_DAYS), &mut self.words) {
                 w.set_habit(h);
             }
         }
@@ -272,13 +274,8 @@ impl App {
             card::close();
         }
         let (Ok(mode), Some(path)) = (verdict, path) else { return self.disarm() };
-        let keyboard = unsafe { GetKeyboardLayout(thread) };
-        if keyboard != self.keyboard {
-            self.keyboard = keyboard;
-            if let Some(w) = &mut self.words {
-                w.set_layout(&screen::layout(keyboard));
-            }
-        }
+        self.thread = thread;
+        self.follow_keyboard();
         let exe = policy::exe_name(&path);
         if let Some(a) = &mut self.armed {
             if a.window == front.0 as isize && a.exe == exe {
@@ -358,6 +355,24 @@ impl App {
         }
     }
 
+    /// La disposition peut changer sans changer de fenêtre (Win + Espace). Les touches pas encore
+    /// confirmées sont oubliées, et rien ne relie ce qui précède à ce qui suit.
+    fn follow_keyboard(&mut self) {
+        let keyboard = keymap::of_thread(self.thread);
+        if keyboard == self.keyboard {
+            return;
+        }
+        self.forget();
+        self.keyboard = keyboard;
+        self.totals.layout = keymap::id(keyboard);
+        // Les temps habituels aussi dépendent de la disposition.
+        let journal = self.journal();
+        if let Some(w) = &mut self.words {
+            w.set_layout(&screen::layout(keyboard));
+            w.set_habit(store::habit(&journal, self.totals.layout, local_day() - HABIT_DAYS).unwrap_or_default());
+        }
+    }
+
     fn check(&mut self) {
         let Some(a) = &self.armed else { return };
         let r = field::Request { window: a.window, generation: self.gate.generation(), asked: self.now(), web: a.web };
@@ -379,6 +394,7 @@ impl App {
         if self.armed.as_ref().is_none_or(|a| a.window != front) {
             return self.look();
         }
+        self.follow_keyboard();
         // Un clic depuis la dernière touche, une flèche ou un raccourci : le curseur a pu changer de mot.
         let modifier = matches!(vk, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5);
         self.moved |= unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } & 1 != 0;
@@ -711,7 +727,9 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 }
                 if w.0 == FORGET_ALL {
                     a.forget();
+                    let layout = a.totals.layout;
                     a.totals = Totals::default();
+                    a.totals.layout = layout;
                     a.live.clear();
                     a.words = None;
                 }
@@ -831,7 +849,7 @@ fn main() -> windows::core::Result<()> {
 
         let mut app = App {
             window, folder, approved: Approved::default(), offers: Offers::default(), tally: Tally::default(), candidate: None, counted: 0, asking: None, paused: false, armed: None, front: 0, seen: None,
-            gate: Gate::default(), totals: Totals::default(), live: Live::default(), words: None, keyboard: HKL::default(), habit_at: 0, moved: false, shown_at: 0, down: [false; 256], checks,
+            gate: Gate::default(), totals: Totals::default(), live: Live::default(), words: None, thread: 0, keyboard: HKL::default(), habit_at: 0, moved: false, shown_at: 0, down: [false; 256], checks,
             clock: Instant::now(), save_timer: false, save_error: None, icons: [icon(false), icon(true)],
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };

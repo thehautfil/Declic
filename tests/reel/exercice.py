@@ -124,7 +124,7 @@ if "--clavier" in sys.argv:
     check("citation avec Maj, sans faute", q == [(shift, 0)], f"{q} pour {shift}")
     win32gui.PostMessage(win32gui.FindWindow("Declic-essai", None), win32con.WM_CLOSE, 0, 0); main.wait(5)
     check("vraies touches, accents compris, sans faute", r == [(n, 0)], f"{r} pour {n}")
-    check("la mesure n'a rien compté", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
+    check("la mesure n'a rien compté", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "layout_keys", "layout_pairs")))
     print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
 
 if "--anglais" in sys.argv:
@@ -182,7 +182,7 @@ if "--texte" in sys.argv:
     check("chiffres non mesurés", not digits & noted, digits & noted)
     left = [f.name for f in data.iterdir() if any(w in f.read_bytes() for w in (secret.encode(), "Réunion".encode(), secret.encode("utf-16-le")))]
     check("aucun mot du fichier dans le dossier de Déclic", not left, left)
-    check("rien dans la frappe normale", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
+    check("rien dans la frappe normale", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "layout_keys", "layout_pairs")))
     press(win32con.VK_ESCAPE); time.sleep(.3); click(1031, 47); shot("texte-apres")
     bad = tmp / "faux.txt"; bad.write_bytes(b"PK\0\0" * 90); pick(bad); shot("texte-refuse"); check("fichier refusé : le précédent reste", f"texte = {mine}" in config())
     mine.unlink(); click(760, 699); shot("texte-disparu"); check("fichier disparu : pas d'exercice", text() == "")
@@ -227,7 +227,7 @@ cost = sum(c1[k] - c0[k] for k in ("KernelTime", "UserTime")) / 1e4
 print(f"      {n} touches : {cost / n:.1f} ms de calcul par touche, {cost / 10 / (time.time() - t0):.1f} % d'un cœur")
 press(win32con.VK_ESCAPE); time.sleep(.6); shot("resultat")
 r = rows("SELECT kind, chars, missed, active_ms FROM exercises"); check("bilan gardé", len(r) == 1 and r[0][0] == 0, str(r)); check("fautes comptées juste", r[0][2] == faults, f"{r[0][2]} pour {faults}")
-check("rien dans la frappe normale", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "key_days", "pair_days")))
+check("rien dans la frappe normale", all(rows(f"SELECT count(*) FROM {t}")[0][0] == 0 for t in ("minutes", "layout_keys", "layout_pairs")))
 g = rows("SELECT first, second, start_ms, target_ms, daily FROM goals"); check("un seul objectif, sur une touche ralentie", len(g) == 1 and g[0][4] == 0, str(g))
 press(win32con.VK_ESCAPE); time.sleep(.4); shot("objectif"); click(1031, 47); shot("choix")
 

@@ -6,7 +6,7 @@ use declic::{
     own,
     exercise::{self, Drill, LENGTH_MS, Lang, Layout, Mark, Quote, Record, Session, Spot as Target, Tallies},
     pace::Hard,
-    store,
+    keymap, store,
 };
 use std::{cell::Cell, collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 use windows::{
@@ -29,7 +29,7 @@ pub struct Training {
     /// Mots qui ont résisté pendant cet exercice. Jamais écrits dans le journal.
     hard: Vec<Hard>,
     /// Exercices pas encore écrits dans le journal : (jour, exercice).
-    unsaved: Vec<(i64, Record)>,
+    unsaved: Vec<(i64, i64, Record)>,
     /// Objectif gardé faute d'une autre difficulté nette.
     no_other: bool,
     layout: Layout,
@@ -114,7 +114,7 @@ fn read_text(path: &Path, layout: &Layout) -> std::result::Result<Vec<String>, S
     }
     let bytes = fs::read(path).map_err(|_| "Ce fichier ne s’ouvre pas. Il est peut-être utilisé ailleurs.")?;
     let text = own::decode(&bytes).ok_or("Ce fichier n’est pas un texte simple.")?;
-    let keyboard = unsafe { GetKeyboardLayout(0) };
+    let keyboard = keymap::of_thread(0);
     // Les accents seuls demandent une touche morte puis l'espace. Les signes d'imprimerie (« ’ œ) cachés
     // derrière AltGr sont remplacés par leur forme courante ; `@`, `#` ou `€`, eux, se tapent bien ainsi.
     let can = |c: char| {
@@ -220,10 +220,22 @@ impl Screen {
         self.training.text = path;
     }
 
+    /// La disposition du clavier a changé : un exercice en cours s'arrête, sans être gardé.
+    pub fn forget_layout(&mut self) {
+        let t = &mut self.training;
+        t.layout = Layout::new();
+        t.reach = Default::default();
+        t.data = Default::default();
+        t.text_error = None;
+        if t.session.take().is_some() || self.page == Page::Result {
+            self.page = Page::Train;
+        }
+    }
+
     fn set_lang(&mut self, lang: Lang) {
         let t = &mut self.training;
         if t.layout.is_empty() {
-            t.layout = layout(unsafe { GetKeyboardLayout(0) });
+            t.layout = layout(keymap::of_thread(0));
         }
         if t.reach.is_empty() || lang != t.lang {
             t.lang = lang;
@@ -236,14 +248,14 @@ impl Screen {
         self.set_lang(lang);
         self.training.text = text;
         let path = self.folder.join("journal.db");
-        while let Some((day, r)) = self.training.unsaved.first() {
-            if let Err(e) = store::save_exercise(&path, *day, r) {
+        while let Some((day, layout, r)) = self.training.unsaved.first() {
+            if let Err(e) = store::save_exercise(&path, *layout, *day, r) {
                 self.error = Some(e);
                 return;
             }
             self.training.unsaved.remove(0);
         }
-        match store::training(&path, self.today) {
+        match store::training(&path, self.layout, self.today) {
             Ok(t) => self.training.data = t,
             Err(e) => self.error = Some(e),
         }
@@ -290,7 +302,7 @@ impl Screen {
             #[cfg(feature = "essai")]
             self.training.hard.iter().for_each(|h| eprintln!("difficile {} {h:?}", h.word));
             let before = self.training.data.last.iter().find(|l| l.0 == r.drill.kind(r.lang)).map(|l| l.1);
-            self.training.unsaved.push((self.today, r.clone()));
+            self.training.unsaved.push((self.today, self.layout, r.clone()));
             self.training.result = Some((r, before));
             self.page = Page::Result;
         } else {
@@ -300,7 +312,7 @@ impl Screen {
     }
 
     pub fn next_goal(&mut self) {
-        match store::next_goal(&self.folder.join("journal.db"), self.today) {
+        match store::next_goal(&self.folder.join("journal.db"), self.layout, self.today) {
             Ok(changed) => self.training.no_other = !changed,
             Err(e) => self.error = Some(e),
         }

@@ -794,10 +794,10 @@ mod tests {
         }
         let r = s.record();
         assert_eq!(r.ms, t.minutes.values().next().unwrap().active_ms);
-        for ((_, vk), v) in &t.keys {
+        for ((_, _, vk), v) in &t.keys {
             assert_eq!((r.spots[&Spot::key(*vk)].count, r.spots[&Spot::key(*vk)].ms), (v.count as u64, v.total_ms));
         }
-        for ((_, a, b), v) in &t.pairs {
+        for ((_, _, a, b), v) in &t.pairs {
             assert_eq!(r.spots[&Spot { first: *a, second: *b, space: false }].ms, v.total_ms);
         }
         assert_eq!(r.spots.keys().filter(|s| !s.space).count(), t.keys.len() + t.pairs.len());

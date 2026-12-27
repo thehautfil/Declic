@@ -29,10 +29,12 @@ pub struct Timing {
 #[derive(Default)]
 pub struct Totals {
     pub minutes: HashMap<(i64, String), Volume>,
-    /// Par (jour, touche).
-    pub keys: HashMap<(i64, u8), Timing>,
-    /// Par (jour, première, seconde).
-    pub pairs: HashMap<(i64, u8, u8), Timing>,
+    /// Par (jour, disposition, touche).
+    pub keys: HashMap<(i64, i64, u8), Timing>,
+    /// Par (jour, disposition, première, seconde).
+    pub pairs: HashMap<(i64, i64, u8, u8), Timing>,
+    /// Disposition du clavier, voir `keymap`. En changer demande `break_chain`.
+    pub layout: i64,
     /// Jour de la dernière touche.
     day: i64,
     last: Option<Key>,
@@ -83,14 +85,14 @@ impl Totals {
     fn detail(&mut self, k: Key, gap: Option<u64>) {
         let (Some(last), Some(gap)) = (self.last, gap) else { return };
         match (last.kind, k.kind) {
-            (Kind::Char, Kind::Backspace) => self.keys.entry((last.day, last.vk)).or_default().corrected += 1,
+            (Kind::Char, Kind::Backspace) => self.keys.entry((last.day, self.layout, last.vk)).or_default().corrected += 1,
             (Kind::Backspace, _) | (_, Kind::Backspace | Kind::Enter) => {}
             (from, Kind::Char) if gap <= MAX_REACH_MS => {
-                let t = self.keys.entry((k.day, k.vk)).or_default();
+                let t = self.keys.entry((k.day, self.layout, k.vk)).or_default();
                 t.count += 1;
                 t.total_ms += gap;
                 if from == Kind::Char {
-                    let p = self.pairs.entry((k.day, last.vk, k.vk)).or_default();
+                    let p = self.pairs.entry((k.day, self.layout, last.vk, k.vk)).or_default();
                     p.count += 1;
                     p.total_ms += gap;
                 }
@@ -185,9 +187,9 @@ mod tests {
     fn correction_attribuee_a_la_touche() {
         let mut t = Totals::default();
         t.add("a", Mode::Full, &text("ax<b", 0, 100));
-        assert_eq!(t.keys[&(1, b'X')].corrected, 1);
+        assert_eq!(t.keys[&(1, 0, b'X')].corrected, 1);
         assert_eq!(vol(&t).corrections, 1);
-        assert!(!t.pairs.contains_key(&(1, b'X', b'B')) && !t.keys.contains_key(&(1, b'B')));
+        assert!(!t.pairs.contains_key(&(1, 0, b'X', b'B')) && !t.keys.contains_key(&(1, 0, b'B')));
     }
 
     #[test]
@@ -209,7 +211,23 @@ mod tests {
         }
         let out = t.take();
         assert_eq!(out.pairs.len(), 1);
-        assert_eq!(out.pairs[&(1, b'S', b'E')].count, 10);
+        assert_eq!(out.pairs[&(1, 0, b'S', b'E')].count, 10);
+    }
+
+    #[test]
+    fn dispositions_separees() {
+        let mut t = Totals::default();
+        for layout in [5, 6] {
+            t.layout = layout;
+            for i in 0..12 {
+                t.break_chain();
+                t.add("a", Mode::Full, &text("se", 10_000 * i, 100 * layout as u64 - 400));
+            }
+        }
+        let out = t.take();
+        assert_eq!((out.keys[&(1, 5, b'E')].total_ms, out.keys[&(1, 6, b'E')].total_ms), (1200, 2400));
+        assert_eq!((out.pairs[&(1, 5, b'S', b'E')].count, out.pairs[&(1, 6, b'S', b'E')].count), (12, 12));
+        assert_eq!(vol(&out).keys, 48, "la vitesse, elle, reste commune");
     }
 
     #[test]
@@ -226,14 +244,14 @@ mod tests {
         type_se(&mut t, 2, 9);
         let out = t.take();
         assert!(out.pairs.is_empty());
-        assert_eq!(out.keys[&(2, b'E')].count, 9);
-        assert!(!t.pairs.contains_key(&(1, b'S', b'E')), "la veille est oubliée");
+        assert_eq!(out.keys[&(2, 0, b'E')].count, 9);
+        assert!(!t.pairs.contains_key(&(1, 0, b'S', b'E')), "la veille est oubliée");
         type_se(&mut t, 2, 1);
-        assert_eq!(t.take().pairs[&(2, b'S', b'E')].count, 10);
+        assert_eq!(t.take().pairs[&(2, 0, b'S', b'E')].count, 10);
         // Même lot : un jour écrit, l'autre non.
         type_se(&mut t, 3, 10);
         type_se(&mut t, 4, 3);
-        assert_eq!(t.take().pairs.into_keys().collect::<Vec<_>>(), [(3, b'S', b'E')]);
+        assert_eq!(t.take().pairs.into_keys().collect::<Vec<_>>(), [(3, 0, b'S', b'E')]);
     }
 
     #[test]
@@ -242,7 +260,7 @@ mod tests {
         let mut k = text("ab<", 0, 100);
         k[2].day = 2;
         t.add("a", Mode::Full, &k);
-        assert_eq!((t.keys[&(1, b'B')].count, t.keys[&(1, b'B')].corrected), (1, 1));
+        assert_eq!((t.keys[&(1, 0, b'B')].count, t.keys[&(1, 0, b'B')].corrected), (1, 1));
     }
 
     #[test]
@@ -253,6 +271,6 @@ mod tests {
         assert!(t.is_empty());
         t.restore(out);
         assert_eq!(vol(&t).keys, 3);
-        assert_eq!(t.keys[&(1, b'B')].count, 1);
+        assert_eq!(t.keys[&(1, 0, b'B')].count, 1);
     }
 }

@@ -80,6 +80,7 @@ Le bouton **S'entraîner** propose des exercices de 3 minutes. Le temps s'arrêt
 - Le passage d'un mot au suivant n'est mesuré que pendant les exercices.
 - **Langue des textes**, en haut de la page : français ou anglais. Le reste de l'écran est en français. Les vitesses de chaque langue sont comparées à part ; les temps par touche servent aux deux.
 - Les textes s'adaptent à la disposition choisie dans Windows (AZERTY, QWERTY, QWERTZ...) : ce qu'elle ne permet pas de taper est écarté. Sur un QWERTY américain ou britannique sans accents, il reste environ trois mots français sur quatre, et 8 citations sur 38. Les textes anglais, eux, se tapent en entier.
+- Chaque disposition a ses propres mesures, exercices et objectif : une même lettre n'y demande pas le même doigt. L'écran montre celles du clavier en cours ; la vitesse et les mots écrits, eux, restent communs. Le détail déjà mesuré avant cette séparation va à la première disposition utilisée ensuite. Les totaux des mots difficiles ne sont pas séparés.
 
 ## Tes mots difficiles
 
@@ -132,7 +133,7 @@ Quand tu utilises une application qui n'est pas encore mesurée, une petite cart
 
 Elles restent sur ton PC, dans `%LOCALAPPDATA%\Declic`. Pour y aller : roue des réglages → **Ouvrir le dossier**, ou clic droit sur le « D ». Chaque PC a son propre journal.
 
-- `journal.db` : tes totaux (SQLite). Si son format change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`, puis `journal.ancien-2.db`).
+- `journal.db` : tes totaux (SQLite). Le détail par touche, les exercices et l'objectif sont séparés par disposition du clavier. Si son format change, Déclic garde d'abord une copie de l'ancien à côté (`journal.ancien.db`, puis `journal.ancien-2.db`).
 - `applications.txt` : les applications autorisées, modifiable à la main.
 - `propositions.txt` : les applications refusées, et celles déjà proposées sans réponse.
 - `mots.txt` : l'option des mots difficiles et ses totaux. Le supprimer éteint l'option.
@@ -190,6 +191,8 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\accueil.py` vérifie l'accueil du premier lancement, sans prendre le clavier.
 
+`tests\reel\disposition.py` vérifie qu'un passage en QWERTY ne mélange pas les mesures ; avec `--frappe`, il simule des touches dans sa propre fenêtre.
+
 `tests\reel\donnees.py` vérifie l'export, l'effacement et le bouton des versions sur un journal inventé.
 
 `tests\reel\widget.py` vérifie la fenêtre du widget (déplacement, focus, position), sans simuler de touches.
@@ -211,6 +214,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/welcome.rs` | Accueil du premier lancement |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
+| `src/keymap.rs` | Reconnaissance de la disposition du clavier |
 | `src/glide.rs` | Glissement de la barre sous la lettre à taper |
 | `src/export.rs` | Export des données en CSV |
 | `src/own.rs` | Ton propre texte : lecture, nettoyage, passages |

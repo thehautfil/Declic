@@ -4,6 +4,7 @@ pub mod exercise;
 pub mod export;
 pub mod glide;
 pub mod history;
+pub mod keymap;
 pub mod live;
 pub mod own;
 pub mod pace;

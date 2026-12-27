@@ -48,7 +48,7 @@ def front(h):
 def press(h, vk, n=1, every=.06):
     for _ in range(n):
         if win32gui.GetForegroundWindow() != h:
-            raise SystemExit("la fenêtre de test n'est plus au premier plan : arrêt")
+            raise SystemExit(f"la fenêtre de test n'est plus au premier plan ({win32gui.GetClassName(win32gui.GetForegroundWindow() or h)}) : arrêt")
         win32api.keybd_event(vk, 0, 0, 0); win32api.keybd_event(vk, 0, 2, 0)
         time.sleep(every)
 
@@ -98,14 +98,14 @@ try:
             "datareporting.policy.dataSubmissionEnabled": "false"}.items()))
         h = launch([fx, "-no-remote", "-profile", str(tmp / "fx"), page], "Essai Declic")
         browser("Firefox", h); win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
-    if total("key_days", "count"): failed.append("détail par touche dans un navigateur")
+    if total("layout_keys", "count"): failed.append("détail par touche dans un navigateur")
     vs = r"C:\Program Files\VSCodium\VSCodium.exe"
     if os.path.exists(vs):
         f = tmp / "essai.txt"; f.write_text("")
         h = launch([vs, f"--user-data-dir={tmp/'vs'}", f"--extensions-dir={tmp/'vsx'}", "--disable-workspace-trust", "--skip-welcome", str(f)], "essai.txt")
         time.sleep(2); front(h)
         t = total(); press(h, A, 30); expect("VSCodium, éditeur", t, 30, 24)
-        print("      détail par touche :", total("key_days", "count"), "frappes")
+        print("      détail par touche :", total("layout_keys", "count"), "frappes")
         press(h, 0x08, 0)
         win32process.TerminateProcess(win32api.OpenProcess(1, 0, win32process.GetWindowThreadProcessId(h)[1]), 0)
     tk = "import tkinter as t;r=t.Tk();r.title('Essai Tk');e=t.Entry(r,show='*');e.pack();e.focus_force();r.mainloop()"
