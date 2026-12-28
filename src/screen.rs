@@ -557,13 +557,14 @@ impl Screen {
         if self.page == Page::Drill {
             return training::draw_session(&mut p, &self.training, &self.labels);
         }
-        let wide = p.text(&self.date, 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
+        let turns = matches!(self.page, Page::Today | Page::Day(_) | Page::History { .. } | Page::Week(_));
+        // Les flèches avant la date : elles restent au même endroit, sous le curseur, d'un jour à l'autre.
+        p.text(&self.date, if turns { 127.0 } else { 51.0 }, 36.0, 500.0, 17.0, false, Left, SOFT)?;
         if let Page::Welcome(step) = self.page {
             return welcome::draw(&mut p, step, &self.welcome, self.hover, &mut self.spots, &self.labels);
         }
-        let training = matches!(self.page, Page::Train | Page::Result | Page::Settings | Page::Words | Page::Consent);
-        for (i, name) in ["‹", "›"].into_iter().enumerate().filter(|_| !training) {
-            let r = rect(51.0 + wide + 16.0 + i as f32 * 34.0, 34.0, 28.0, 26.0);
+        for (i, name) in ["‹", "›"].into_iter().enumerate().filter(|_| turns) {
+            let r = rect(51.0 + i as f32 * 34.0, 34.0, 28.0, 26.0);
             let to = self.around[i].map(Spot::Go);
             p.button(name, r, false, to.is_some_and(on), to.is_some())?;
             self.spots.extend(to.map(|s| (r, s)));
@@ -587,7 +588,7 @@ impl Screen {
             ("Ta semaine", 100.0, Page::Week(None), matches!(self.page, Page::Week(_))),
         ] {
             // Le jour même, un seul bouton ; dans l'historique, le choix de la période.
-            if match name { "Ta semaine" => shown.is_none() && !week && self.page != Page::Today, "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some() || training || week, "S’entraîner" => !matches!(self.page, Page::Today | Page::Words), "Tes mots" => self.page != Page::Today || !self.words.book.on, _ => shown.is_none() && !week } {
+            if match name { "Ta semaine" => shown.is_none() && !week && self.page != Page::Today, "Aujourd’hui" => self.page == Page::Today, "Historique" => shown.is_some() || !turns || week, "S’entraîner" => !matches!(self.page, Page::Today | Page::Words), "Tes mots" => self.page != Page::Today || !self.words.book.on, _ => shown.is_none() && !week } {
                 continue;
             }
             left -= w;
