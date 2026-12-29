@@ -57,6 +57,6 @@ METTRE À JOUR, RETIRER
 
 Mettre à jour : télécharge la nouvelle version et relance Installer.cmd. Tes
 données sont gardées. Pour savoir s'il y en a une : réglages, « Voir les versions ».
-Le journal de la bêta 2 n'est plus lisible par la bêta 1.
+Le journal des bêtas 2 et 3 n'est plus lisible par la bêta 1.
 Retirer : double-clique sur Desinstaller.cmd. Ton journal est conservé ; pour
 l'effacer aussi, supprime le dossier %LOCALAPPDATA%\Declic.
