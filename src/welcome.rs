@@ -112,7 +112,7 @@ pub fn draw(p: &mut Pen, step: u8, w: &Welcome, hover: Option<Spot>, spots: &mut
     let (title, sub) = match step {
         1 => ("Déclic regarde comment tu tapes.", "Pas ce que tu écris. Tout reste sur ce PC, sans aucun envoi."),
         2 => ("Où veux-tu mesurer ta frappe ?", "Voici tes applications ouvertes. Déclic n’écoute que celles que tu allumes."),
-        _ => ("Trois minutes pour ton point de départ.", "Le bilan passe toutes les lettres en revue, puis choisit ton premier objectif."),
+        _ => ("Trois fois une minute pour ton point de départ.", "Le bilan passe toutes les lettres en revue, puis choisit ton premier objectif."),
     };
     p.text(title, 51.0, 62.0, 1100.0, 42.0, true, Left, INK)?;
     p.text(sub, 51.0, 124.0, 1100.0, 19.0, false, Left, SOFT)?;

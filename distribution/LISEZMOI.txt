@@ -2,7 +2,7 @@
 ====================
 
 Déclic mesure ta vitesse de frappe en arrière-plan, repère les touches qui te
-ralentissent et te propose des exercices de trois minutes.
+ralentissent et te propose des exercices de trois fois une minute.
 
 
 INSTALLER
@@ -28,7 +28,7 @@ est écouté. Grise : il ne l'est pas.
 
 Au départ, aucune application n'est mesurée. Déclic te propose celles que tu
 utilises, ou bien : clic droit sur le « D », puis « Mesurer dans... ».
-Clic gauche : ton écran du jour.
+Clic gauche : ton écran du jour. Dans cet écran, « ? » liste les raccourcis clavier.
 
 
 TES DONNÉES

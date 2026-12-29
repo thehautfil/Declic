@@ -79,12 +79,12 @@ pub fn draw(p: &mut Pen, w: &Weekly, t: &Training, today: i64, hover: Option<Spo
         let away = !d.reached && t.away();
         p.text(if away { "Les textes en anglais ne le travaillent pas : passe d’abord en français." } else { &a.why }, x, y, 340.0, 17.0, false, Left, SOFT)?;
         let (name, spot) = match a.act {
-            _ if away => ("Choisir la langue", Spot::Go(Page::Train)),
-            Do::Start(d) => (if d == exercise::Drill::Review { "Faire le bilan" } else { "S’entraîner 3 min" }, Spot::Start(d)),
-            Do::NextGoal => ("Objectif suivant", Spot::NextGoal),
+            _ if away => ("Choisir la langue".to_string(), Spot::Go(Page::Train)),
+            Do::Start(d) => (if d == exercise::Drill::Review { "Faire le bilan".into() } else { t.invite() }, Spot::Start(d)),
+            Do::NextGoal => ("Objectif suivant".into(), Spot::NextGoal),
         };
         let r = rect(x, 440.0, 340.0, 46.0);
-        p.action(name, r, true, hover == Some(spot))?;
+        p.action(&name, r, true, hover == Some(spot))?;
         spots.push((r, spot));
     } else {
         p.text("À retenir", x, 193.0, 340.0, 21.0, true, Left, INK)?;

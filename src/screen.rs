@@ -1,6 +1,8 @@
 //! L'écran « Aujourd'hui », les jours passés et l'historique, dessinés par Windows (Direct2D) sans moteur web.
 //! Il tourne dans un processus à part : fermer la fenêtre rend toute la mémoire.
 
+#[path = "keyboard.rs"]
+mod keyboard;
 #[path = "settings.rs"]
 mod settings;
 #[path = "training.rs"]
@@ -87,6 +89,8 @@ enum Page {
     /// Mots difficiles, et l'accord demandé avant de les repérer.
     Words,
     Consent,
+    /// Liste des raccourcis du clavier.
+    Shortcuts,
     /// Accueil du premier lancement : étape 1, 2 ou 3.
     Welcome(u8),
 }
@@ -155,6 +159,13 @@ struct Screen {
     /// Zones actives, en coordonnées de la maquette.
     spots: Vec<(D2D_RECT_F, Spot)>,
     hover: Option<Spot>,
+    /// Le bouton « survolé » est visé au clavier, à cette place.
+    keys: bool,
+    place: Option<D2D_RECT_F>,
+    /// Dernière place de la souris : Windows annonce aussi des mouvements immobiles.
+    mouse: isize,
+    /// Page d'où l'on a ouvert les raccourcis.
+    back: Page,
 }
 
 thread_local! { static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) }; }
@@ -396,6 +407,12 @@ impl Screen {
                 self.date = if self.page == Page::Words { "Tes mots difficiles" } else { "Réglages" }.into();
                 return self.load_words();
             }
+            Page::Shortcuts => {
+                self.error = None;
+                self.around = [None; 2];
+                self.date = "Raccourcis".into();
+                return self.load_words();
+            }
             Page::Welcome(step) => {
                 self.error = None;
                 self.around = [None; 2];
@@ -469,6 +486,9 @@ impl Screen {
     /// Change de page. Une page déjà affichée n'est pas relue.
     fn go(&mut self, page: Page) {
         if page != self.page {
+            if page == Page::Shortcuts {
+                self.back = self.page;
+            }
             self.page = page;
             self.hover = None;
             self.words.sure = false;
@@ -478,9 +498,17 @@ impl Screen {
     }
 
     fn click(&mut self, at: (f32, f32)) {
-        match self.at(at) {
-            Some(Spot::Go(page)) => self.go(page),
-            Some(Spot::Point(i)) => {
+        self.keys = false;
+        if let Some(spot) = self.at(at) {
+            self.activate(spot);
+        }
+    }
+
+    /// Fait ce que promet un bouton, à la souris comme au clavier.
+    fn activate(&mut self, spot: Spot) {
+        match spot {
+            Spot::Go(page) => self.go(page),
+            Spot::Point(i) => {
                 let Some(p) = self.history.points.get(i).copied() else { return };
                 // Une semaine s'ouvre au milieu d'un mois, un jour sur sa journée.
                 self.go(if p.from == p.to && !matches!(self.page, Page::History { year: true, .. }) {
@@ -490,21 +518,21 @@ impl Screen {
                     Page::History { year: false, end: (end < self.today).then_some(end) }
                 });
             }
-            Some(Spot::Start(drill)) => self.start(drill),
-            Some(Spot::NextGoal) => {
+            Spot::Start(drill) => self.start(drill),
+            Spot::NextGoal => {
                 self.next_goal();
                 if matches!(self.page, Page::Week(_)) {
                     self.load();
                 }
             }
-            Some(Spot::Speak(lang)) => self.speak(lang),
-            Some(Spot::App(i)) => self.choose_app(i),
-            Some(Spot::KeepApps) => self.keep_apps(),
+            Spot::Speak(lang) => self.speak(lang),
+            Spot::App(i) => self.choose_app(i),
+            Spot::KeepApps => self.keep_apps(),
             // La fenêtre de choix s'ouvre hors d'ici : l'écran doit rester libre pendant ce temps.
-            Some(Spot::PickText) => self.pick = Some(Pick::Text),
-            Some(Spot::DropText) => self.set_text(None),
-            Some(Spot::Act(act)) => self.act(act),
-            Some(Spot::Key(_)) | None => {}
+            Spot::PickText => self.pick = Some(Pick::Text),
+            Spot::DropText => self.set_text(None),
+            Spot::Act(act) => self.act(act),
+            Spot::Key(_) => {}
         }
     }
 
@@ -515,7 +543,14 @@ impl Screen {
     fn paint(&mut self, h: HWND) -> Result<()> {
         self.paint_with(h, |s, t, brush| unsafe {
             t.Clear(Some(&color(GROUND)));
-            s.draw(t, brush)
+            s.draw(t.clone(), brush.clone())?;
+            // La page a changé sous le bouton visé : elle se redessine avec le bon.
+            if s.refocus() {
+                t.Clear(Some(&color(GROUND)));
+                s.draw(t.clone(), brush.clone())?;
+            }
+            s.ring(&t, &brush);
+            Ok(())
         })
     }
 
@@ -606,9 +641,10 @@ impl Screen {
         match self.page {
             Page::Week(_) => return weekly::draw(&mut p, &self.weekly, &self.training, self.today, self.hover, &mut self.spots, &self.labels),
             Page::Train => return training::draw_choice(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
-            Page::Settings => return settings::draw(&mut p, &self.settings, &self.words.book, self.hover, &mut self.spots),
+            Page::Settings => return settings::draw(&mut p, &self.settings, &self.words.book, self.training.plan, self.hover, &mut self.spots),
             Page::Words => return wordbook::draw(&mut p, &self.words, self.hover, &mut self.spots),
             Page::Consent => return wordbook::draw_consent(&mut p, &self.words, self.hover, &mut self.spots),
+            Page::Shortcuts => return keyboard::draw(&mut p, self.words.book.on),
             Page::Result => return training::draw_result(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
             _ => {}
         }
@@ -888,6 +924,25 @@ fn drilling() -> bool {
     with(|s| s.page == Page::Drill) == Some(true)
 }
 
+/// Suite d'un clic ou d'une touche : fenêtre de choix à ouvrir, compte à rebours à lancer.
+fn follow_up(h: HWND) {
+    let redraw = || unsafe {
+        let _ = InvalidateRect(h, None, false);
+    };
+    if let Some(what) = with(|s| s.pick.take()).flatten() {
+        redraw();
+        let answer = training::pick(h, what);
+        with(|s| match what {
+            Pick::Text => s.picked(answer),
+            Pick::Folder => s.export(answer),
+        });
+    }
+    if drilling() {
+        unsafe { SetTimer(h, TIMER_DRILL, 250, None) };
+    }
+    redraw();
+}
+
 unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let redraw = || unsafe {
         let _ = InvalidateRect(h, None, false);
@@ -897,7 +952,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             let _ = with(|s| s.paint(h));
             // Lu par exercice.py : ce qui reste à taper.
             #[cfg(feature = "essai")]
-            if let Some(t) = with(|s| s.remaining()) {
+            if let Some(t) = with(|s| if s.page != Page::Drill && std::env::var_os("DECLIC_ESSAI_PAGE").is_some() { format!("{:?} {:?}", s.page, s.hover.filter(|_| s.keys)) } else { s.remaining() }) {
                 TITLE.with(|last| if *last.borrow() != t {
                     unsafe {
                         let _ = SetWindowTextW(h, &HSTRING::from(t.as_str()));
@@ -937,9 +992,13 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         WM_MOUSEMOVE | WM_MOUSELEAVE => {
             let changed = with(|s| {
+                if if m == WM_MOUSEMOVE { std::mem::replace(&mut s.mouse, l.0) == l.0 } else { s.keys } {
+                    return false;
+                }
+                let ring = std::mem::take(&mut s.keys);
                 let at = if m == WM_MOUSEMOVE { point(h, l) } else { None };
                 let now = at.and_then(|at| s.at(at));
-                std::mem::replace(&mut s.hover, now) != now
+                std::mem::replace(&mut s.hover, now) != now || ring
             });
             if m == WM_MOUSEMOVE {
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -954,19 +1013,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         WM_LBUTTONDOWN => {
             if let Some(at) = point(h, l) {
                 with(|s| s.click(at));
-                if let Some(what) = with(|s| s.pick.take()).flatten() {
-                    redraw();
-                    let answer = training::pick(h, what);
-                    with(|s| match what {
-                        Pick::Text => s.picked(answer),
-                        Pick::Folder => s.export(answer),
-                    });
-                }
-                if drilling() {
-                    unsafe { SetTimer(h, TIMER_DRILL, 250, None) };
-                }
             }
-            redraw();
+            follow_up(h);
         }
         WM_SETCURSOR if l.0 as u32 & 0xFFFF == HTCLIENT && with(|s| s.hover.is_some_and(|s| !matches!(s, Spot::Key(_)))) == Some(true) => {
             unsafe {
@@ -1020,9 +1068,25 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 }
             }
         }
-        WM_KEYDOWN if [VK_LEFT.0, VK_RIGHT.0].contains(&(w.0 as u16)) => {
-            with(|s| if let Some(page) = s.around[(w.0 as u16 == VK_RIGHT.0) as usize] { s.go(page) });
+        WM_KEYDOWN if [VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0].contains(&(w.0 as u16)) => {
+            let (x, y) = match VIRTUAL_KEY(w.0 as u16) { VK_LEFT => (-1, 0), VK_RIGHT => (1, 0), VK_UP => (0, -1), _ => (0, 1) };
+            with(|s| s.arrow(x, y));
             redraw();
+        }
+        WM_KEYDOWN if w.0 as u16 == VK_TAB.0 => {
+            with(|s| s.tab(unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0));
+            redraw();
+        }
+        // Raccourcis : à la lettre, pas à la touche enfoncée. Sinon, la lettre qui suit entrerait dans l'exercice lancé.
+        // Une touche maintenue ne compte qu'une fois ; avec Ctrl ou Alt, ce n'est pas pour nous.
+        WM_CHAR => {
+            let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+            if l.0 >> 30 & 1 == 0 && !down(VK_CONTROL) && !down(VK_MENU) {
+                let vk = unsafe { MapVirtualKeyW((l.0 >> 16 & 0xFF) as u32, MAPVK_VSC_TO_VK) } as u8;
+                with(|s| s.shortcut(unsafe { GetMessageTime() } as u32 as u64, char::from_u32(w.0 as u32).unwrap_or('\0'), vk));
+                follow_up(h);
+            }
+            return LRESULT(0);
         }
         // La minuterie sert au changement de jour ; pendant la frappe, la mesure prévient.
         WM_TIMER | MSG_REFRESH => {
@@ -1054,7 +1118,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         s.stop();
                         s.load();
                     }
-                    Page::Train | Page::Result | Page::Settings | Page::Words => s.go(Page::Today),
+                    Page::Train | Page::Result | Page::Settings | Page::Words | Page::Day(_) | Page::History { .. } | Page::Week(_) => s.go(Page::Today),
+                    Page::Shortcuts => s.go(s.back),
                     Page::Consent => s.go(Page::Settings),
                     Page::Welcome(step @ 2..) => s.go(Page::Welcome(step - 1)),
                     _ => return false,
@@ -1093,7 +1158,7 @@ pub fn run(folder: &Path) -> Result<()> {
         let keyboard = keymap::of_thread(0);
         let mut screen = Screen {
             ui: Ui::new()?, folder: folder.into(), view: View::default(), raw: Raw::default(), any_app: false,
-            error: None, date: String::new(), labels: keymap::labels(keyboard), layout: keymap::id(keyboard), spots: vec![], hover: None,
+            error: None, date: String::new(), labels: keymap::labels(keyboard), layout: keymap::id(keyboard), spots: vec![], hover: None, keys: false, place: None, mouse: -1, back: Page::Today,
             page: if welcome::needed(folder) { Page::Welcome(1) } else { Page::Today }, today: 0, past: Default::default(), history: Default::default(), training: Default::default(), settings: Default::default(), words: Default::default(), welcome: Default::default(), weekly: Default::default(), pick: None, around: [None; 2],
         };
         screen.load();

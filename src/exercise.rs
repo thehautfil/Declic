@@ -46,7 +46,72 @@ impl Lang {
     }
 }
 
-pub const LENGTH_MS: u64 = 3 * 60_000;
+/// Durée d'un exercice : des manches de quelques minutes, avec une pause entre elles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Plan {
+    pub rounds: u64,
+    pub minutes: u64,
+}
+
+/// Durées proposées dans les réglages.
+pub const PLANS: [Plan; 4] = [Plan { rounds: 1, minutes: 1 }, Plan { rounds: 3, minutes: 1 }, Plan { rounds: 5, minutes: 1 }, Plan { rounds: 1, minutes: 3 }];
+
+impl Default for Plan {
+    fn default() -> Plan {
+        PLANS[1]
+    }
+}
+
+impl Plan {
+    /// « 3 × 1 »
+    pub fn short(self) -> String {
+        format!("{} × {}", self.rounds, self.minutes)
+    }
+
+    /// Sur un bouton : « 3 × 1 min », « 3 min ».
+    pub fn label(self) -> String {
+        if self.rounds == 1 { format!("{} min", self.minutes) } else { format!("{} min", self.short()) }
+    }
+
+    /// Dans une phrase : « Trois fois une minute ».
+    pub fn words(self) -> &'static str {
+        match (self.rounds, self.minutes) {
+            (1, 1) => "Une minute",
+            (5, _) => "Cinq fois une minute",
+            (1, _) => "Trois minutes",
+            _ => "Trois fois une minute",
+        }
+    }
+
+    /// Relit « 3 × 1 » ; toute autre valeur donne la durée habituelle.
+    pub fn read(s: &str) -> Plan {
+        PLANS.into_iter().find(|p| p.short() == s.trim()).unwrap_or_default()
+    }
+}
+
+/// Fin d'une manche en pleine frappe : les doigts continuent un instant. Ces touches-là sont ignorées.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Calm {
+    since: u64,
+    last: u64,
+}
+
+/// Une touche après ce silence est voulue.
+const CALM_MS: u64 = 700;
+/// Passé ce délai, l'écran a été vu : toute touche est voulue.
+const CALM_MAX_MS: u64 = 3000;
+
+impl Calm {
+    pub fn new(t: u64) -> Calm {
+        Calm { since: t, last: t }
+    }
+
+    /// Cette touche est-elle voulue ?
+    pub fn wanted(&mut self, t: u64) -> bool {
+        let gap = t.saturating_sub(std::mem::replace(&mut self.last, t));
+        gap >= CALM_MS || t.saturating_sub(self.since) >= CALM_MAX_MS
+    }
+}
 /// Un exercice arrêté plus tôt n'est pas gardé.
 pub const MIN_KEPT_MS: u64 = 30_000;
 /// Le texte est imposé et chaque erreur est vue : moins de frappes suffisent que dans la frappe normale.
@@ -55,8 +120,8 @@ pub const MIN_DRILL_COUNT: u64 = 8;
 const MIN_PROOF: u64 = 15;
 /// Il faut ce nombre de touches mesurées pour que la médiane ait un sens.
 const MIN_KEYS: usize = 8;
-/// Assez de texte pour trois minutes à 200 mots/min.
-const TEXT_LEN: usize = 3000;
+/// Assez de texte pour cinq minutes à 200 mots/min.
+const TEXT_LEN: usize = 5000;
 /// Un mot ne revient pas avant tant d'autres.
 const SPACING: usize = 12;
 
@@ -362,14 +427,43 @@ pub struct Session {
     /// Dernière lettre avant l'espace, et heure : pour le passage d'un mot à l'autre.
     before_space: Option<(u64, u8)>,
     active: u64,
-    /// Temps décompté : s'arrête deux secondes après la dernière touche.
+    /// Temps décompté dans la manche : s'arrête deux secondes après la dernière touche.
     spent: u64,
     done: bool,
+    rounds: u64,
+    round_ms: u64,
+    /// Manches finies : ce que l'exercice comptait à la fin de chacune.
+    ends: Vec<Round>,
+    /// Pause entre deux manches.
+    rest: Option<Calm>,
+    /// Début de la manche : la correction ne remonte pas plus haut.
+    floor: usize,
+    /// Espaces passés pour l'élève, entre deux manches : ils ne comptent pas.
+    skipped: u64,
+}
+
+/// Une manche.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Round {
+    pub ms: u64,
+    chars: u64,
+    typed: u64,
+    missed: u64,
+}
+
+impl Round {
+    pub fn speed(&self) -> u64 {
+        wpm(self.chars, self.ms)
+    }
+
+    pub fn accuracy(&self) -> u64 {
+        accuracy(self.typed, self.missed)
+    }
 }
 
 impl Session {
     /// Exercice sur les passages d'un fichier : dans l'ordre, à partir d'un endroit au hasard
-    /// si le texte est long. Un texte court recommence, pour tenir trois minutes.
+    /// si le texte est long. Un texte court recommence, pour tenir jusqu'au bout.
     pub fn own(name: &str, passages: &[String], layout: Layout, seed: u64) -> Session {
         let long = passages.iter().map(|p| p.chars().count()).sum::<usize>() > TEXT_LEN;
         let start = if long { seed as usize % passages.len() } else { 0 };
@@ -392,7 +486,11 @@ impl Session {
             let mut all: Vec<_> = lang.quotes().lines().filter_map(|l| l.split_once('|')).filter(|q| typable(q.1, &layout)).map(|q| (dice.roll(), q)).collect();
             all.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut text = vec![];
-            for (_, (author, quote)) in all {
+            // Toutes les citations, puis les mêmes s'il en faut encore.
+            for (i, (_, (author, quote))) in all.iter().cycle().enumerate() {
+                if i >= all.len() && text.len() >= TEXT_LEN {
+                    break;
+                }
                 Quote::push(&mut quotes, &mut text, author, quote);
             }
             text
@@ -406,7 +504,74 @@ impl Session {
         Session {
             drill, lang, missed: vec![false; text.len()], text, marks: vec![], quotes, layout, spots: Tallies::new(), steps: vec![], past: Tallies::new(),
             last: None, before_space: None, active: 0, spent: 0, done: false,
+            rounds: 1, round_ms: 0, ends: vec![], rest: None, floor: 0, skipped: 0,
+        }.lasting(Plan::default())
+    }
+
+    pub fn lasting(mut self, plan: Plan) -> Session {
+        (self.rounds, self.round_ms) = (plan.rounds, plan.minutes * 60_000);
+        self
+    }
+
+    /// Manches plus courtes, pour les essais.
+    pub fn set_round_ms(&mut self, ms: u64) {
+        self.round_ms = ms;
+    }
+
+    /// Manche en cours, à partir de 1, et nombre de manches.
+    pub fn round(&self) -> (u64, u64) {
+        ((self.ends.len() as u64 + 1).min(self.rounds), self.rounds)
+    }
+
+    pub fn round_ms(&self) -> u64 {
+        self.round_ms
+    }
+
+    pub fn resting(&self) -> bool {
+        self.rest.is_some() && !self.done()
+    }
+
+    /// Tout ce qui est compté jusqu'ici.
+    fn so_far(&self) -> Round {
+        let missed = self.missed[..(self.at() + 1).min(self.missed.len())].iter().filter(|m| **m).count() as u64;
+        Round { ms: self.active, chars: self.marks.iter().filter(|m| **m == Mark::Right).count() as u64 - self.skipped, typed: self.at() as u64 - self.skipped, missed }
+    }
+
+    /// Chaque manche, celle en cours comprise dès qu'elle est commencée.
+    pub fn rounds(&self) -> Vec<Round> {
+        let now = self.so_far();
+        let mut from = Round::default();
+        let more = (self.rest.is_none() && self.ends.last() != Some(&now)).then_some(&now);
+        self.ends.iter().chain(more).map(|r| {
+            let f = std::mem::replace(&mut from, *r);
+            Round { ms: r.ms - f.ms, chars: r.chars.saturating_sub(f.chars), typed: r.typed.saturating_sub(f.typed), missed: r.missed.saturating_sub(f.missed) }
+        }).collect()
+    }
+
+    /// Fin d'une manche : la pause, ou la fin de l'exercice.
+    fn end_round(&mut self, t: u64) {
+        let sum = self.so_far();
+        self.ends.push(sum);
+        if self.ends.len() as u64 >= self.rounds || self.at() >= self.text.len() {
+            self.done = true;
+            return;
         }
+        self.rest = Some(Calm::new(t));
+        (self.last, self.before_space, self.spent) = (None, None, 0);
+        // La manche suivante commence par un mot, pas par un espace.
+        if self.text[self.at()] == ' ' {
+            self.marks.push(Mark::Right);
+            self.skipped += 1;
+        }
+        self.floor = self.at();
+    }
+
+    /// Pendant la pause, une touche voulue lance la manche suivante. Vrai si la pause est finie.
+    pub fn resume(&mut self, t: u64) -> bool {
+        if self.rest.as_mut().is_some_and(|r| r.wanted(t)) {
+            self.rest = None;
+        }
+        self.rest.is_none()
     }
 
     pub fn at(&self) -> usize {
@@ -484,7 +649,7 @@ impl Session {
 
     /// Touche morte (`^`, `¨`) : elle ne produit rien, mais son temps compte si elle était attendue.
     pub fn dead(&mut self, t: u64, vk: u8) {
-        if self.done() {
+        if self.done() || !self.resume(t) {
             return;
         }
         let gap = self.clock(t);
@@ -500,6 +665,12 @@ impl Session {
     pub fn char(&mut self, t: u64, c: char) {
         if self.done() {
             return;
+        }
+        if self.rest.is_some() {
+            // La bonne lettre compte déjà ; une autre touche, comme l'espace, ouvre seulement la manche.
+            if !self.resume(t) || self.text[self.at()] != c {
+                return;
+            }
         }
         let gap = self.clock(t);
         let at = self.at();
@@ -533,8 +704,8 @@ impl Session {
                 self.marks.push(Mark::Wrong);
             }
         }
-        if self.spent >= LENGTH_MS && (self.at() >= self.text.len() || self.text[self.at()] == ' ') {
-            self.done = true;
+        if self.spent >= self.round_ms && (self.at() >= self.text.len() || self.text[self.at()] == ' ') {
+            self.end_round(t);
         }
     }
 
@@ -584,7 +755,7 @@ impl Session {
     }
 
     pub fn backspace(&mut self, t: u64) {
-        if self.done() {
+        if self.done() || self.rest.is_some() || self.at() <= self.floor {
             return;
         }
         self.clock(t);
@@ -600,13 +771,14 @@ impl Session {
     /// Appelé régulièrement : termine si le temps est écoulé et que la frappe s'est arrêtée.
     pub fn tick(&mut self, now: u64) {
         if self.left(now) == 0 && self.last.is_some_and(|l| now.saturating_sub(l.0) >= MAX_GAP_MS) {
-            self.done = true;
+            self.end_round(now);
         }
     }
 
+    /// Temps restant dans la manche.
     pub fn left(&self, now: u64) -> u64 {
         let idle = self.last.map_or(0, |l| now.saturating_sub(l.0)).min(MAX_GAP_MS);
-        LENGTH_MS.saturating_sub(self.spent + idle)
+        self.round_ms.saturating_sub(self.spent + idle)
     }
 
     /// Le mot autour d'une position : début et fin.
@@ -641,13 +813,11 @@ impl Session {
 
     /// Bilan de ce qui est tapé jusqu'ici.
     pub fn record(&self) -> Record {
+        let Round { ms, chars, typed, missed } = self.so_far();
         Record {
             drill: self.drill,
             lang: self.lang,
-            ms: self.active,
-            chars: self.marks.iter().filter(|m| **m == Mark::Right).count() as u64,
-            typed: self.at() as u64,
-            missed: self.missed[..(self.at() + 1).min(self.missed.len())].iter().filter(|m| **m).count() as u64,
+            ms, chars, typed, missed,
             spots: self.spots.clone(),
         }
     }
@@ -681,7 +851,7 @@ mod tests {
         let long: Vec<String> = (0..100).map(|i| format!("{i} {}", "a".repeat(97))).collect();
         let s = Session::own("n", &long, layout(), 98);
         assert_eq!(s.text[..2].iter().collect::<String>(), "98");
-        assert!(s.quotes.len() < 35 && s.text[s.quotes[2].from] == '0', "reprend au début");
+        assert!(s.quotes.len() < 55 && s.text[s.quotes[2].from] == '0', "reprend au début");
     }
 
     /// Disposition inventée : un code par lettre, `^` et `¨` en touches mortes.
@@ -707,8 +877,9 @@ mod tests {
         s.text = text.chars().collect();
         s.missed = vec![false; s.text.len()];
         s.quotes.clear();
-        s
+        s.lasting(PLANS[3])
     }
+    const LENGTH_MS: u64 = 180_000;
     /// `<` corrige ; une touche morte précède les accents circonflexes.
     fn write(s: &mut Session, text: &str, mut t: u64, step: u64) -> u64 {
         for c in text.chars() {
@@ -758,7 +929,7 @@ mod tests {
         // Un clavier sans accents tape tout.
         let mut plain = l.clone();
         plain.retain(|c, _| c.is_ascii());
-        assert_eq!(Session::new(Drill::Quotes, Lang::English, &none(), plain, 3).quotes.len(), Lang::English.quotes().lines().count());
+        assert!(Session::new(Drill::Quotes, Lang::English, &none(), plain, 3).quotes.len() >= Lang::English.quotes().lines().count());
         // Le « é » ne se travaille qu'en français, le « th » surtout en anglais.
         let (fr, en) = (Lang::French.reach(&l), Lang::English.reach(&l));
         let e = Spot::key(l[&'é'].1);
@@ -879,6 +1050,75 @@ mod tests {
     }
 
     #[test]
+    fn trois_manches() {
+        // Une lettre toutes les secondes ; chaque manche va au bout de son mot.
+        let mut s = session(Drill::Links, &"ab ".repeat(2000)).lasting(PLANS[1]);
+        let mut t = 0;
+        let play = |s: &mut Session, t: &mut u64| while !s.resting() && !s.done() {
+            *t += 1000;
+            s.char(*t, s.text[s.at()]);
+        };
+        assert_eq!(s.round(), (1, 3));
+        play(&mut s, &mut t);
+        let (r, rounds) = (s.record(), s.rounds());
+        assert_eq!((rounds.len(), rounds[0].ms, r.typed, s.round(), s.left(t)), (1, r.ms, 62, (2, 3), 60_000));
+        assert_eq!((s.at(), s.text[s.at()], s.started()), (63, 'a', false), "l'espace est passé, sans être compté");
+        // Les doigts continuent : rien ne compte, rien ne démarre.
+        for k in 1..=5 {
+            s.char(t + k * 150, ' ');
+        }
+        s.dead(t + 900, 200);
+        s.backspace(t + 950);
+        assert!(s.resting() && s.record() == r);
+        // Une touche voulue, longtemps après : la pause ne coûte rien, et une touche au hasard n'est pas une faute.
+        t += 600_000;
+        s.char(t, 'z');
+        assert!(!s.resting() && s.record() == r && s.at() == 63);
+        s.backspace(t + 10);
+        assert_eq!(s.at(), 63, "la correction ne remonte pas dans la manche d'avant");
+        play(&mut s, &mut t);
+        // La bonne lettre lance la manche et compte.
+        t += 5000;
+        let at = s.at();
+        s.char(t, 'a');
+        assert!(!s.resting() && s.at() == at + 1);
+        play(&mut s, &mut t);
+        let (r, rounds) = (s.record(), s.rounds());
+        assert!(s.done() && rounds.len() == 3 && !s.resting());
+        assert_eq!((rounds.iter().map(|r| r.ms).sum::<u64>(), rounds.iter().map(|r| r.typed).sum::<u64>()), (r.ms, r.typed));
+        assert_eq!((r.missed, r.accuracy()), (0, 100));
+        // Jamais arrêté de taper : au bout de trois secondes, la touche passe quand même.
+        let mut c = Calm::new(0);
+        assert!((1..30).all(|k| !c.wanted(k * 100)) && c.wanted(3000));
+        // Sur deux secondes sans frappe, la manche s'arrête aussi au milieu d'un mot.
+        let mut s = session(Drill::Words, "abcdef abc").lasting(PLANS[1]);
+        s.char(0, 'a');
+        s.spent = 60_000;
+        s.tick(2000);
+        assert!(s.resting() && s.at() == 1);
+        s.tick(90_000);
+        assert!(s.resting(), "la pause dure autant qu'on veut");
+        s.char(90_000, 'b');
+        assert_eq!((s.at(), s.record().ms), (2, 0));
+        // Une seule manche : pas de pause.
+        let mut s = session(Drill::Links, &"ab ".repeat(100)).lasting(PLANS[0]);
+        play(&mut s, &mut t);
+        assert!(s.done() && s.rounds().len() == 1);
+    }
+
+    #[test]
+    fn durees() {
+        for p in PLANS {
+            assert_eq!(Plan::read(&p.short()), p);
+        }
+        assert_eq!((Plan::read("9 × 9"), Plan::read("")), (Plan::default(), PLANS[1]));
+        assert_eq!((PLANS[1].label().as_str(), PLANS[3].label().as_str()), ("3 × 1 min", "3 min"));
+        for (drill, lang) in [(Drill::Quotes, Lang::French), (Drill::Quotes, Lang::English), (Drill::Words, Lang::English)] {
+            assert!(Session::new(drill, lang, &none(), layout(), 3).text.len() >= TEXT_LEN - 1);
+        }
+    }
+
+    #[test]
     fn bilan_couvre_les_lettres() {
         let s = Session::new(Drill::Review, Lang::French, &none(), layout(), 42);
         assert!(s.text.len() >= TEXT_LEN - 1);
@@ -922,7 +1162,7 @@ mod tests {
     #[test]
     fn citations_et_lignes() {
         let s = Session::new(Drill::Quotes, Lang::French, &none(), layout(), 5);
-        assert_eq!(s.quotes.len(), Lang::French.quotes().lines().count());
+        assert!(s.quotes.len() >= Lang::French.quotes().lines().count());
         let q = s.quote().unwrap();
         assert_eq!(q.from, 0);
         for q in &s.quotes {

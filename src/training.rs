@@ -4,7 +4,7 @@ use super::{Align::*, BAR, BLANK, BLANK_INK, EDGE, INK, LEVELS, Page, Pen, Pick,
 use declic::{
     glide::Glide,
     own,
-    exercise::{self, Drill, LENGTH_MS, Lang, Layout, Mark, Quote, Record, Session, Spot as Target, Tallies},
+    exercise::{self, Calm, Drill, Lang, Layout, Mark, Plan, Quote, Record, Round, Session, Spot as Target, Tallies},
     pace::Hard,
     keymap, store,
 };
@@ -26,6 +26,12 @@ pub struct Training {
     pub session: Option<Session>,
     /// Dernier exercice terminé, et vitesse du précédent de la même sorte.
     result: Option<(Record, Option<u64>)>,
+    /// Ses manches.
+    rounds: Vec<Round>,
+    /// Durée choisie dans les réglages.
+    pub plan: Plan,
+    /// Fin d'un exercice en pleine frappe : les touches qui suivent ne sont pas des raccourcis.
+    pub calm: Option<Calm>,
     /// Mots qui ont résisté pendant cet exercice. Jamais écrits dans le journal.
     hard: Vec<Hard>,
     /// Exercices pas encore écrits dans le journal : (jour, exercice).
@@ -55,11 +61,12 @@ pub struct Training {
 
 const FILE: &str = "exercices.txt";
 
-/// Langue et fichier gardés d'une fois à l'autre. Dans le doute, le français.
-fn saved(folder: &Path) -> (Lang, Option<PathBuf>) {
+/// Langue, fichier et durée gardés d'une fois à l'autre. Dans le doute, le français.
+fn saved(folder: &Path) -> (Lang, Option<PathBuf>, Plan) {
     let s = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
     let lang = if s.lines().any(|l| l.trim() == "langue = anglais") { Lang::English } else { Lang::French };
-    (lang, s.lines().find_map(|l| l.strip_prefix("texte = ")).map(|p| p.trim().into()))
+    let line = |name: &str| s.lines().find_map(|l| l.strip_prefix(name));
+    (lang, line("texte = ").map(|p| p.trim().into()), Plan::read(line("durée = ").unwrap_or_default()))
 }
 
 /// Fenêtre de Windows elle-même : certains gestionnaires de fichiers la remplacent par la leur, que l'essai ne sait pas piloter
@@ -191,9 +198,19 @@ impl Screen {
         if let Some(p) = text {
             s += &format!("texte = {}\n", p.display());
         }
+        // La durée habituelle ne s'écrit pas : elle pourra changer pour ceux qui n'ont rien choisi.
+        if self.training.plan != Plan::default() {
+            s += &format!("durée = {}\n", self.training.plan.short());
+        }
         if let Err(e) = fs::write(self.folder.join(FILE), s) {
             self.error = Some(format!("Choix non gardé : {e}"));
         }
+    }
+
+    /// Change la durée des exercices.
+    pub fn last_for(&mut self, plan: Plan) {
+        self.training.plan = plan;
+        self.save_choices(self.training.lang, self.training.text.clone());
     }
 
     /// Réponse de la fenêtre de choix.
@@ -244,9 +261,10 @@ impl Screen {
     }
 
     pub fn load_training(&mut self) {
-        let (lang, text) = saved(&self.folder);
+        let (lang, text, plan) = saved(&self.folder);
         self.set_lang(lang);
         self.training.text = text;
+        self.training.plan = plan;
         let path = self.folder.join("journal.db");
         while let Some((day, layout, r)) = self.training.unsaved.first() {
             if let Err(e) = store::save_exercise(&path, *layout, *day, r) {
@@ -278,6 +296,13 @@ impl Screen {
             _ => Session::new(drill, t.lang, &needs, t.layout.clone(), now()),
         };
         t.text_error = None;
+        // Le bilan garde ses trois minutes : il doit passer toutes les lettres en revue.
+        s = s.lasting(if drill == Drill::Review { Plan::default() } else { t.plan });
+        #[cfg(feature = "essai")]
+        if let Some(ms) = std::env::var("DECLIC_ESSAI_MANCHE").ok().and_then(|v| v.parse().ok()) {
+            s.set_round_ms(ms);
+        }
+        t.calm = None;
         s.past = t.data.drills.clone();
         t.session = Some(s);
         t.slip = false;
@@ -298,6 +323,7 @@ impl Screen {
         self.today = crate::local_day();
         if s.worth_keeping() {
             let r = s.record();
+            self.training.rounds = s.rounds();
             self.training.hard = s.hard();
             #[cfg(feature = "essai")]
             self.training.hard.iter().for_each(|h| eprintln!("difficile {} {h:?}", h.word));
@@ -335,35 +361,45 @@ impl Screen {
     pub fn typed(&mut self, c: char) {
         let t = self.training.down.0;
         let Some(s) = &mut self.training.session else { return };
-        let at = s.at();
+        let (at, paused) = (s.at(), s.resting());
         #[cfg(feature = "essai")]
-        if s.text.get(at) != Some(&c) {
+        if !paused && s.text.get(at) != Some(&c) {
             eprintln!("{at} : attendu {:?}, reçu {c:?}, Maj {}, Verr {}", s.text.get(at), unsafe { GetKeyState(16) } < 0, unsafe { GetKeyState(20) } & 1);
         }
         match c {
             '\u{8}' => s.backspace(t),
+            // Entre deux manches, Entrée lance la suivante.
+            '\r' if s.resting() => { s.resume(t); }
             c if c.is_control() => return,
             c => s.char(t, c),
         }
-        self.training.slip = c != '\u{8}' && s.at() == at;
+        self.training.slip = c != '\u{8}' && !paused && s.at() == at;
         if s.done() {
             self.stop();
+            self.training.calm = Some(Calm::new(t));
+        } else if self.training.session.as_ref().is_some_and(|s| s.resting()) {
+            self.training.settle();
         }
     }
 
     #[cfg(feature = "essai")]
     pub fn remaining(&self) -> String {
-        self.training.session.as_ref().map_or(String::new(), |s| format!("{}|{}", s.at(), s.text[s.at()..].iter().take(40).collect::<String>()))
+        self.training.session.as_ref().map_or(String::new(), |s| format!("{}|{}", if s.resting() { -2 } else { s.at() as i64 }, s.text[s.at()..].iter().take(40).collect::<String>()))
     }
 
     /// Fait avancer le compte à rebours ; indique s'il faut redessiner.
     pub fn tick(&mut self) -> bool {
         let Some(s) = &mut self.training.session else { return false };
         s.tick(now());
-        let left = s.left(now()).div_ceil(1000);
+        let resting = s.resting();
+        let left = s.left(now()).div_ceil(1000) + if resting { 10_000 } else { 0 };
         if s.done() {
             self.stop();
+            self.training.calm = Some(Calm::new(now()));
             return true;
+        }
+        if resting {
+            self.training.settle();
         }
         std::mem::replace(&mut self.training.shown, left) != left
     }
@@ -443,6 +479,31 @@ impl Pen<'_> {
 }
 
 impl Training {
+    /// Pause entre deux manches : plus de barre à faire glisser.
+    fn settle(&mut self) {
+        self.glide.take();
+        self.line.take();
+        self.slip = false;
+    }
+
+    pub fn advice(&self) -> Drill {
+        advised(&self.data)
+    }
+
+    /// Dernier exercice terminé.
+    pub fn finished(&self) -> Option<Drill> {
+        self.result.as_ref().map(|r| r.0.drill)
+    }
+
+    pub fn has_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// Bouton qui lance l'exercice conseillé.
+    pub fn invite(&self) -> String {
+        format!("S’entraîner {}", self.plan.label())
+    }
+
     /// La barre bouge encore : il faut la redessiner.
     pub fn gliding(&self) -> bool {
         self.session.is_some() && self.glide.get().moving(instant())
@@ -463,16 +524,20 @@ fn clock(ms: u64) -> String {
 pub fn draw_session(p: &mut Pen, t: &Training, labels: &HashMap<u8, String>) -> Result<()> {
     let Some(s) = &t.session else { return Ok(()) };
     let left = s.left(now());
+    if s.resting() {
+        return draw_pause(p, s);
+    }
     let r = s.record();
-    let speed = if r.ms >= 2000 { r.speed().to_string() } else { "–".into() };
+    // Chaque manche repart de zéro ; l'objectif, lui, se mesure sur tout l'exercice.
+    let round = if s.started() { s.rounds().last().copied().unwrap_or_default() } else { Round::default() };
+    let speed = if round.ms >= 2000 { round.speed().to_string() } else { "–".into() };
     if matches!(s.drill, Drill::Quotes | Drill::Own) {
         return draw_quote(p, t, s, left, &speed);
     }
-    p.text(s.drill.name(), 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
+    p.text(&titled(s), 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
     let hint = if s.started() { "Échap pour arrêter" } else { "Le temps part à ta première touche. Échap pour arrêter" };
     p.text(&format!("{hint}  ·  {}", clock(left)), 629.0, 36.0, 600.0, 17.0, false, Right, SOFT)?;
-    p.boxed(rect(51.0, 66.0, 1178.0, 5.0), 2.5, BLANK);
-    p.boxed(rect(51.0, 66.0, (1178.0 * (LENGTH_MS - left) as f32 / LENGTH_MS as f32).max(5.0), 5.0), 2.5, INK);
+    progress(p, s, s.round_ms().saturating_sub(left));
     let wants_space = s.expected() == Some((None, 0x20));
     if s.drill == Drill::Words {
         draw_word(p, s, t.slip, wants_space)?;
@@ -494,7 +559,7 @@ pub fn draw_session(p: &mut Pen, t: &Training, labels: &HashMap<u8, String>) -> 
         space(p, rect(420.0, 550.0, 400.0, 38.0), wants_space)?;
     }
     let mut x = 208.0;
-    let mut stats = vec![(speed, "mots/min".to_string(), 172.0), (format!("{}\u{a0}%", r.accuracy()), "de touches justes".into(), 220.0)];
+    let mut stats = vec![(speed, "mots/min".to_string(), 172.0), (format!("{}\u{a0}%", round.accuracy()), "de touches justes".into(), 220.0)];
     // L'objectif en cours, dès qu'il est assez tapé pour vouloir dire quelque chose.
     if let Some(g) = &t.data.goal {
         if let Some(v) = r.spots.get(&g.spot).filter(|v| v.count >= 3) {
@@ -507,6 +572,78 @@ pub fn draw_session(p: &mut Pen, t: &Training, labels: &HashMap<u8, String>) -> 
         p.text(what, x, 684.0, *w, 16.0, false, Left, SOFT)?;
         x += w;
     }
+    Ok(())
+}
+
+/// Nom de l'exercice, et manche en cours s'il y en a plusieurs.
+fn titled(s: &Session) -> String {
+    match s.round() {
+        (_, 1) => s.drill.name().into(),
+        (n, all) => format!("{}  ·  Manche {n} sur {all}", s.drill.name()),
+    }
+}
+
+/// Temps passé : un trait par manche.
+fn progress(p: &mut Pen, s: &Session, spent: u64) {
+    let (now, all) = s.round();
+    let w = (1178.0 - 8.0 * (all - 1) as f32) / all as f32;
+    for i in 1..=all {
+        let x = 51.0 + (i - 1) as f32 * (w + 8.0);
+        p.boxed(rect(x, 66.0, w, 5.0), 2.5, BLANK);
+        let part = if i < now { 1.0 } else if i == now { spent as f32 / s.round_ms() as f32 } else { continue };
+        if part > 0.0 || i == 1 {
+            p.boxed(rect(x, 66.0, (w * part).clamp(5.0, w), 5.0), 2.5, INK);
+        }
+    }
+}
+
+/// Une touche par manche, sa vitesse dessus ; la meilleure est foncée, celles à venir sont éteintes.
+fn draw_rounds(p: &mut Pen, rounds: &[Round], all: usize, (x, y, w, h): (f32, f32, f32, f32), size: f32) -> Result<()> {
+    let best = rounds.iter().map(Round::speed).max();
+    for i in 0..all {
+        let r = rect(x + i as f32 * (w + 12.0), y, w, h);
+        match rounds.get(i) {
+            Some(d) => {
+                let (bg, fg) = if rounds.len() > 1 && Some(d.speed()) == best { (INK, LEVELS[0].0) } else { LEVELS[0] };
+                p.boxed(D2D_RECT_F { top: r.top + 4.0, bottom: r.bottom + 4.0, ..r }, 8.0, EDGE);
+                p.boxed(r, 8.0, bg);
+                p.cap(&d.speed().to_string(), r, size, true, fg)?;
+            }
+            None => {
+                p.boxed(r, 8.0, BLANK);
+                p.cap(&(i + 1).to_string(), r, size, false, BLANK_INK)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Entre deux manches : le résultat tout de suite, et la suite quand on veut.
+fn draw_pause(p: &mut Pen, s: &Session) -> Result<()> {
+    let rounds = s.rounds();
+    let (next, all) = s.round();
+    let Some(last) = rounds.last() else { return Ok(()) };
+    p.text(s.drill.name(), 51.0, 36.0, 500.0, 17.0, false, Left, SOFT)?;
+    p.text("Échap pour arrêter là", 629.0, 36.0, 600.0, 17.0, false, Right, SOFT)?;
+    progress(p, s, 0);
+    let before = rounds.len().checked_sub(2).map(|i| last.speed() as i64 - rounds[i].speed() as i64);
+    let title = match before {
+        Some(d) if d > 0 => format!("{} mots/min, {d} de plus.", last.speed()),
+        Some(d) if d < 0 => format!("{} mots/min, {} de moins.", last.speed(), -d),
+        Some(_) => format!("{} mots/min, comme avant.", last.speed()),
+        None => format!("{} mots/min pour commencer.", last.speed()),
+    };
+    p.text(&title, 51.0, 104.0, 1100.0, 42.0, true, Left, INK)?;
+    let more = match all + 1 - next { 1 => "Plus qu’une manche.".into(), n => format!("Encore {n} manches.") };
+    p.text(&format!("{}\u{a0}% de touches justes. {more}", last.accuracy()), 51.0, 166.0, 1100.0, 19.0, false, Left, SOFT)?;
+    draw_rounds(p, &rounds, all as usize, (51.0, 236.0, 118.0, 118.0), 50.0)?;
+    p.text("Mots/min de chaque manche.", 51.0, 376.0, 1100.0, 15.0, false, Left, SOFT)?;
+    p.rule(51.0, 470.0, 1178.0);
+    p.text("La suite, quand tu veux", 51.0, 488.0, 600.0, 21.0, true, Left, INK)?;
+    if let Some(l) = s.lines(s.at(), s.quote().map_or(s.text.len(), |q| q.to), LINE).first() {
+        p.text(&s.text[l.0..l.1].iter().collect::<String>(), 51.0, 536.0, 1178.0, 42.0, true, Left, NEXT)?;
+    }
+    p.text("Tape directement ce texte, ou appuie sur Espace. Le temps part à ta première lettre.", 51.0, 616.0, 1100.0, 17.0, false, Left, SOFT)?;
     Ok(())
 }
 
@@ -574,6 +711,9 @@ fn draw_word(p: &mut Pen, s: &Session, slip: bool, wants_space: bool) -> Result<
 /// Le texte seul, pour écrire librement.
 fn draw_quote(p: &mut Pen, t: &Training, s: &Session, left: u64, speed: &str) -> Result<()> {
     p.text(&clock(left), 51.0, 36.0, 200.0, 42.0, true, Left, INK)?;
+    if let (n, all @ 2..) = s.round() {
+        p.text(&format!("Manche {n} sur {all}"), 51.0, 88.0, 300.0, 17.0, false, Left, SOFT)?;
+    }
     p.text(&format!("{speed} mots/min"), 929.0, 46.0, 300.0, 21.0, true, Right, INK)?;
     if let Some(Quote { author, from, to }) = s.quote() {
         // Un passage en capitales est bien plus large.
@@ -606,10 +746,10 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
     let best = advised(&t.data);
     let needs = exercise::needs(&t.data.daily, &t.data.drills);
     let title = match best {
-        Drill::Review => "Commence par un bilan de trois minutes.",
-        _ => "Trois minutes, et plusieurs façons de t’entraîner.",
+        Drill::Review => "Commence par un bilan : trois fois une minute.".into(),
+        _ => format!("{}, à ta façon.", t.plan.words()),
     };
-    p.text(title, 51.0, 62.0, 1100.0, 42.0, true, Left, INK)?;
+    p.text(&title, 51.0, 62.0, 1100.0, 42.0, true, Left, INK)?;
     p.text("Langue des textes", 51.0, 145.0, 170.0, 17.0, false, Left, SOFT)?;
     for (x, lang, label) in [(211.0, Lang::French, "Français"), (311.0, Lang::English, "Anglais")] {
         let r = rect(x, 142.0, 90.0, 28.0);
@@ -628,6 +768,7 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
         let x = 51.0 + i as f32 * 404.0;
         p.rule(x, 210.0, 370.0);
         p.text(drill.name(), x, 226.0, 370.0, 24.0, true, Left, INK)?;
+        super::keyboard::cap(p, &(i + 1).to_string(), x + 342.0, 226.0)?;
         p.text(what, x, 266.0, 350.0, 17.0, false, Left, SOFT)?;
         let aim = if aim.is_empty() { none.into() } else { capital(&aim.join(", ")) };
         p.text(&aim, x, 366.0, 350.0, 17.0, true, Left, INK)?;
@@ -638,6 +779,8 @@ pub fn draw_choice(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
     }
     p.rule(51.0, 566.0, 569.0);
     p.text("Bilan", 51.0, 582.0, 300.0, 24.0, true, Left, INK)?;
+    super::keyboard::cap(p, "4", 592.0, 582.0)?;
+    super::keyboard::cap(p, "5", 1201.0, 582.0)?;
     p.text("Toutes les lettres, pour mettre à jour ton prochain objectif.", 51.0, 616.0, 560.0, 17.0, false, Left, SOFT)?;
     start_button(p, "Faire le bilan", rect(51.0, 676.0, 200.0, 46.0), Drill::Review, best == Drill::Review, hover, spots)?;
     let x = 660.0;
@@ -726,10 +869,19 @@ pub fn draw_result(p: &mut Pen, t: &Training, hover: Option<Spot>, spots: &mut V
         p.text(&format!("{}\u{a0}ms{faults}", v.mean()), 645.0, y + 10.0, 180.0, 17.0, false, Right, SOFT)?;
     }
     draw_goal(p, t, 859.0, hover, spots, labels)?;
+    // Une manche à peine commencée ne se compare pas aux autres.
+    let rounds: Vec<Round> = t.rounds.iter().copied().filter(|r| r.ms >= 15_000 || crate::ESSAI).collect();
+    if rounds.len() > 1 {
+        p.text("Tes manches", 859.0, 556.0, 370.0, 21.0, true, Left, INK)?;
+        p.rule(859.0, 594.0, 370.0);
+        draw_rounds(p, &rounds, rounds.len(), (859.0, 612.0, 64.0, 52.0), 24.0)?;
+        p.text("Mots/min. La plus rapide est foncée.", 859.0, 684.0, 370.0, 15.0, false, Left, SOFT)?;
+    }
     start_button(p, "Recommencer", rect(51.0, 640.0, 200.0, 46.0), r.drill, false, hover, spots)?;
     let r = rect(267.0, 640.0, 200.0, 46.0);
     p.action("Autre exercice", r, false, hover == Some(Spot::Go(Page::Train)))?;
     spots.push((r, Spot::Go(Page::Train)));
+    p.text("Entrée pour recommencer.", 51.0, 702.0, 400.0, 15.0, false, Left, SOFT)?;
     Ok(())
 }
 
@@ -742,12 +894,12 @@ pub fn draw_goal(p: &mut Pen, t: &Training, x: f32, hover: Option<Spot>, spots: 
     let button = rect(x, 452.0, w, 46.0);
     let Some(g) = &d.goal else {
         let (text, name) = if advised(d) == Drill::Review {
-            ("Un bilan de 3 minutes passe toutes les lettres en revue, puis choisit ton premier objectif.", "Faire le bilan")
+            ("Un bilan de trois fois une minute passe toutes les lettres en revue, puis choisit ton premier objectif.", "Faire le bilan".to_string())
         } else {
-            ("Aucune touche ne te freine nettement. Garde le rythme avec des citations.", "S’entraîner 3 min")
+            ("Aucune touche ne te freine nettement. Garde le rythme avec des citations.", t.invite())
         };
         p.text(text, x, 243.0, w, 17.0, false, Left, SOFT)?;
-        return start_button(p, name, button, advised(d), true, hover, spots);
+        return start_button(p, &name, button, advised(d), true, hover, spots);
     };
     let mut y = 243.0;
     y += 6.0 + p.flow(&format!("{} sous {}\u{a0}ms", capital(&name(&g.spot, labels)), g.target), x, y, w, 22.0, true, INK)?;
@@ -788,7 +940,7 @@ pub fn draw_goal(p: &mut Pen, t: &Training, x: f32, hover: Option<Spot>, spots: 
         let r = rect(1229.0 - 78.0, 193.0, 78.0, 26.0);
         p.button("Changer", r, false, hover == Some(Spot::NextGoal), true)?;
         spots.push((r, Spot::NextGoal));
-        start_button(p, "S’entraîner 3 min", button, advised(d), true, hover, spots)?;
+        start_button(p, &t.invite(), button, advised(d), true, hover, spots)?;
     }
     Ok(())
 }

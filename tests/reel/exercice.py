@@ -2,9 +2,10 @@
 
 Ne pas toucher au clavier pendant l'essai : une touche Ctrl ou Maj réelle se mêlerait aux touches envoyées.
 
-Usage : python exercice.py <declic.exe compilé avec --features essai> <dossier temporaire> [--clavier | --mots | --anglais | --texte]
+Usage : python exercice.py <declic.exe compilé avec --features essai> <dossier temporaire> [--clavier | --mots | --anglais | --texte | --series]
 
 --clavier : court essai à part, avec de vraies touches simulées et la mesure en marche (prévenir avant).
+--series : essai à part des manches et de leur durée, raccourcies à 12 secondes (70 secondes).
 --mots : essai à part des mots difficiles, avec des hésitations simulées (80 secondes).
 --texte : essai à part de son propre texte, choisi dans la vraie fenêtre de Windows (50 secondes).
 Il vérifie que l'exercice n'entre pas dans la frappe normale, même si Déclic est autorisé par erreur.
@@ -64,7 +65,7 @@ def keys(c):
     if c == "ë" or c == "ï": return None          # demande Maj, impossible à envoyer à une seule fenêtre
     return [user.VkKeyScanExW(c, LAYOUT) & 255]
 def state():
-    """Version d'essai : le titre donne la position et ce qui reste à taper."""
+    """Version d'essai : le titre donne la position (-2 pendant une pause) et ce qui reste à taper."""
     at, bar, rest = win32gui.GetWindowText(h).partition("|"); return (int(at), rest) if bar else (-1, "")
 text = lambda: state()[1]
 
@@ -75,7 +76,7 @@ def moved(at, again=None):
         time.sleep(.003)
         # Une touche réelle (Ctrl, Maj) tenue au même moment dans une autre fenêtre peut en faire perdre une.
         if again and time.time() > late: print("      touche perdue, renvoyée", again, "à", at); [press(vk) for vk in again]; again = None
-    if now not in (at + 1, -1):
+    if now not in (at + 1, -1, -2):
         held = [k for k in (16, 17, 18, 20, 91) if user.GetAsyncKeyState(k) & 0x8000]
         raise SystemExit(f"INVALIDE : position {now} après {at}, reste {state()[1][:12]!r}, touches de contrôle {held}, au premier plan : {win32gui.GetForegroundWindow() == h}")
 
@@ -84,7 +85,7 @@ def write(seconds, step=.085, slow=(), wrong=0, words=False):
     end, n, faults, missed = time.time() + seconds, 0, 0, -1
     while time.time() < end:
         at, rest = state()
-        if not rest: break
+        if not rest or at == -2: break
         c = rest[0]; k = keys(c); n += 1
         if k is None: k = [32]; faults += 1        # faute assumée
         time.sleep(step + (.13 if c in slow else 0))
@@ -189,8 +190,27 @@ if "--texte" in sys.argv:
     click(1072, 699); check("oublié", config().splitlines() == ["langue = anglais"], config()); shot("texte-oublie"); p.kill()
     print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
 
+if "--series" in sys.argv:
+    os.environ["DECLIC_ESSAI_MANCHE"] = "12000"
+    config = lambda: (data / "exercices.txt").read_text("utf-8") if (data / "exercices.txt").exists() else ""
+    count = lambda: rows("SELECT count(*) FROM exercises")[0][0]
+    esc = lambda: (press(win32con.VK_ESCAPE), time.sleep(.4))
+    p = start(); atexit.register(p.kill); click(1214, 47); shot("reglage-duree")
+    click(1202, 411); check("durée gardée", "durée = 1 × 3" in config(), config()); click(1082, 411); check("3 × 1 par défaut, non écrit", "durée" not in config(), config())
+    esc(); click(1031, 47); shot("choix"); click(555, 481); n, faults = write(20, .04); check("pause après la première manche", state()[0] == -2)
+    was = text(); [(press(vk), time.sleep(.09)) for vk in map(ord, "ESTAR ")]; time.sleep(.2); check("les doigts qui continuent ne lancent rien", state() == (-2, was)); shot("pause-1")
+    time.sleep(1); press(32); time.sleep(.2); check("Espace ouvre la manche, sans faute", state()[0] > 0 and text() == was, state()); shot("manche-2")
+    n2, f2 = write(20, .09); check("deuxième pause", state()[0] == -2); time.sleep(.9); shot("pause-2"); at = text()
+    n3, _ = write(0) if state()[0] != -2 else (0, 0); [press(vk) for vk in keys(at[0])]; time.sleep(.2); check("la bonne lettre lance et compte", text() == at[1:] + text()[-1], text())
+    n3, f3 = write(20, .06); time.sleep(.3); check("fini après trois manches", text() == ""); [(press(vk), time.sleep(.09)) for vk in map(ord, "ESTAR ")]; time.sleep(.3); shot("resultat")
+    r = rows("SELECT chars, missed, active_ms FROM exercises"); check("un seul exercice gardé, espaces passés non comptés", len(r) == 1 and r[0][0] == n + n2 + n3 + 1 - faults - f2 - f3 and r[0][2] < 40000, f"{r} pour {n + n2 + n3 + 1}")
+    esc(); click(1031, 47); click(960, 481); write(20, .05); shot("pause-citation"); time.sleep(.9); press(13); time.sleep(.2); check("Entrée lance aussi", state()[0] > 0); shot("citation-2"); esc()
+    check("deux manches trop courtes : pas gardées", count() == 1); p.kill()
+    print("ECHECS :", failed or "aucun"); sys.exit(bool(failed))
+
 if "--mots" in sys.argv:
     # Trois mots sur lesquels on bloque après la troisième lettre, à chaque passage ; un autre est raté à chaque fois.
+    (data / "exercices.txt").write_text("durée = 1 × 3\n", "utf-8")    # d'une traite
     p = start(); atexit.register(p.kill); click(1031, 47); click(150, 481); end = time.time() + 75; done = ""; hard, bad, passes = [], None, {}
     def tap(c):
         # ë et ï demandent Maj : envoyer directement le caractère.

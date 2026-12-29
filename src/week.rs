@@ -133,7 +133,7 @@ pub fn advice(v: &View, goal: Option<(&Goal, bool, Option<u64>)>, known: bool, l
     if known {
         Advice { title: "Garde le rythme.".into(), why: "Rien ne te freine nettement. Une citation suffit pour t’entretenir.".into(), act: Do::Start(Drill::Quotes) }
     } else {
-        Advice { title: "Fais un bilan.".into(), why: "Trois minutes, pour trouver ce qui te freine.".into(), act: Do::Start(Drill::Review) }
+        Advice { title: "Fais un bilan.".into(), why: "Trois fois une minute, pour trouver ce qui te freine.".into(), act: Do::Start(Drill::Review) }
     }
 }
 

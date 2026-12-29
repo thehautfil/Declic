@@ -122,7 +122,9 @@ for name, folder in cases.items():
     m, cpu = win32process.GetProcessMemoryInfo(p._handle), win32process.GetProcessTimes(p._handle)
     print(f"{name:13} ouverte en {ready * 1000:.0f} ms, RAM {m['WorkingSetSize'] / 1e6:.0f} Mo, privée {m['PagefileUsage'] / 1e6:.0f} Mo, "
           f"CPU total {(cpu['KernelTime'] + cpu['UserTime']) / 1e4:.0f} ms")
-    win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0)
+    # Un pas pour revenir au jour même, un autre pour fermer.
+    for _ in range(3):
+        if win32gui.IsWindow(h): win32gui.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0); time.sleep(.3)
     if p.wait(5): raise SystemExit(f"{name} : code de sortie {p.returncode}")
     copies = len(list(folder.glob("journal.ancien*.db")))
     # Ces journaux sont d'un ancien format : une copie, et une seule.

@@ -1,6 +1,6 @@
 # Déclic
 
-Journal de frappe automatique pour Windows : combien tu écris, à quelle vitesse, et quelles touches te ralentissent. Jour par jour, tu vois si tu progresses. Des exercices de trois minutes travaillent ce qui te freine.
+Journal de frappe automatique pour Windows : combien tu écris, à quelle vitesse, et quelles touches te ralentissent. Jour par jour, tu vois si tu progresses. Des exercices en trois fois une minute travaillent ce qui te freine.
 
 ![L'écran « Aujourd'hui », avec des données d'exemple](assets/ecran.png)
 
@@ -40,7 +40,7 @@ Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et
 
 ## L'écran « Aujourd'hui »
 
-Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout ton clavier : plus une touche est rouge, plus elle est lente **par rapport à ta touche médiane**. Survole une touche pour ses chiffres. `Échap` ferme la fenêtre.
+Il montre ta vitesse, ta journée heure par heure, tes applications, et surtout ton clavier : plus une touche est rouge, plus elle est lente **par rapport à ta touche médiane**. Survole une touche pour ses chiffres. Tout se fait aussi [au clavier](#au-clavier).
 
 - La comparaison avec « d'habitude » apparaît après 3 jours d'écriture, sur les 14 derniers jours.
 - Une touche se colore à partir de 20 frappes. Les hésitations de plus de 0,7 s ne comptent pas dans le détail par touche.
@@ -63,7 +63,15 @@ Clic droit sur le « D » → **Afficher ma vitesse en direct** : une petite tou
 
 ![L'exercice « Mots difficiles » : une grande touche par lettre](assets/exercice.png)
 
-Le bouton **S'entraîner** propose des exercices de 3 minutes. Le temps s'arrête quand tu t'arrêtes, et `Échap` termine l'exercice.
+Le bouton **S'entraîner** propose des exercices en 3 manches d'une minute. Le temps s'arrête quand tu t'arrêtes, et `Échap` termine l'exercice.
+
+![Entre deux manches : la vitesse de chacune, et le texte de la suivante](assets/manches.png)
+
+- Entre deux manches, tu vois ta vitesse, ta justesse et l'écart avec la précédente. La pause dure autant que tu veux : tape la suite, ou `Espace`. Les touches qui t'échappent juste après la fin d'une manche sont ignorées.
+- Les manches forment un seul exercice dans le journal. Une minute est courte : l'écart entre deux manches doit beaucoup au hasard. C'est l'ensemble qui sert à suivre tes progrès.
+- **Durée d'un exercice**, dans les réglages : 1 × 1, 3 × 1, 5 × 1 ou 1 × 3 minutes. Le bilan garde toujours ses 3 × 1 minute.
+
+Les exercices :
 
 - **Mots difficiles** : un mot à la fois, choisi pour tes touches lentes ou souvent ratées. Un mot raté ou hésitant revient un peu plus loin.
 - **Enchaînements** : des suites de mots qui répètent tes enchaînements lents, y compris d'un mot au suivant. Le clavier montre la prochaine touche.
@@ -72,7 +80,7 @@ Le bouton **S'entraîner** propose des exercices de 3 minutes. Le temps s'arrêt
 
 **Les mots qui t'ont résisté** apparaissent à la fin de l'exercice. Déclic connaît ton temps habituel pour chaque enchaînement de lettres, donc le temps qu'un mot devrait te prendre. S'il est nettement plus long, ce ne sont pas tes doigts qui bloquent, c'est le mot. Un mot n'est cité que si la lenteur ou la faute se répète, et la pause avant le mot n'est jamais comptée. Cette liste n'est pas enregistrée.
 
-**L'objectif**, sur l'écran « Aujourd'hui », porte sur une seule touche ou un seul enchaînement à la fois : « Le ù sous 230 ms ». Un **bilan** de 3 minutes, qui passe toutes les lettres en revue, choisit le premier. Une fois l'objectif atteint, Déclic propose le suivant.
+**L'objectif**, sur l'écran « Aujourd'hui », porte sur une seule touche ou un seul enchaînement à la fois : « Le ù sous 230 ms ». Un **bilan** de 3 × 1 minute, qui passe toutes les lettres en revue, choisit le premier. Une fois l'objectif atteint, Déclic propose le suivant.
 
 - L'objectif vient de ta frappe de tous les jours si elle a assez de détail, sinon de tes exercices. Les deux mesures ne sont jamais mélangées : on ne tape pas un texte imposé comme on écrit.
 - Quand l'objectif vient d'un exercice, Déclic montre aussi si le progrès se retrouve dans ta frappe de tous les jours.
@@ -112,11 +120,26 @@ Le bouton **Ta semaine** résume la semaine en une phrase : ta vitesse comparée
 
 À côté, **un seul conseil**, avec un bouton pour le suivre : ton objectif en cours s'il y en a un, sinon la touche ou l'enchaînement qui résiste le plus. Déclic ne t'envoie pas de notification.
 
+## Au clavier
+
+| Touche | Effet |
+| --- | --- |
+| `Tab`, `Maj` + `Tab` | Bouton suivant ou précédent, entouré d'un trait |
+| `Entrée`, `Espace` | Activer ce bouton |
+| `←` `→` | Jour, semaine ou période d'à côté ; sur la courbe et le clavier dessiné, d'un élément à l'autre |
+| `A` `H` `S` `E` `M` `R` | Aujourd'hui, Historique, Ta semaine, S'entraîner, Tes mots (si l'option est allumée), Réglages |
+| `1` à `5` | Lancer un exercice depuis « S'entraîner » |
+| `Entrée` | L'exercice conseillé depuis « S'entraîner » ; recommencer après un exercice |
+| `Échap` | Revenir en arrière, puis fermer |
+| `?` | La liste des raccourcis |
+
+Ces touches ne marchent que dans la fenêtre de Déclic. Pendant un exercice, les lettres servent seulement à taper. Aucune n'efface tes données directement : **Tout effacer** demande toujours une confirmation.
+
 ## Les réglages
 
 ![La page Réglages, avec des données d'exemple](assets/reglages.png)
 
-La roue, en haut à droite de l'écran « Aujourd'hui », ouvre les réglages : les applications mesurées, celles que tu as refusées, la vitesse en direct, les mots difficiles, le démarrage avec Windows, la pause et le dossier des données. Une application retirée passe dans les refusées et n'est plus écoutée aussitôt.
+La roue, en haut à droite de l'écran « Aujourd'hui », ouvre les réglages : les applications mesurées, celles que tu as refusées, la vitesse en direct, les mots difficiles, la durée d'un exercice, le démarrage avec Windows, la pause et le dossier des données. Une application retirée passe dans les refusées et n'est plus écoutée aussitôt.
 
 ### « Mesurer dans… ? »
 
@@ -183,7 +206,9 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\direct.py` vérifie que l'écran et le widget suivent la frappe en direct et mesure ce que cela coûte.
 
-`tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--anglais`, il vérifie les textes en anglais. Avec `--texte`, il choisit un fichier dans la vraie fenêtre de Windows et vérifie que rien n'en est gardé. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
+`tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--anglais`, il vérifie les textes en anglais. Avec `--texte`, il choisit un fichier dans la vraie fenêtre de Windows et vérifie que rien n'en est gardé. Avec `--series`, il vérifie les manches et leur durée. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
+
+`tests\reel\clavier.py` vérifie la navigation au clavier et les raccourcis, sur un journal d'exemple fait par `ecran.py`.
 
 `tests\reel\reglages.py` vérifie les réglages et la carte. Il ouvre quelques fenêtres pendant une minute, sans simuler de touches, et s'arrête si une autre passe devant.
 
@@ -213,6 +238,7 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `src/screen.rs` | Dessin de l'écran et navigation |
 | `src/welcome.rs` | Accueil du premier lancement |
 | `src/settings.rs`, `src/system.rs` | Page Réglages, et ce qu'elle demande à Windows |
+| `src/keyboard.rs` | Navigation au clavier et page des raccourcis |
 | `src/exercise.rs`, `src/training.rs` | Exercices et objectif : choix du texte et mesure, puis pages de l'écran |
 | `src/keymap.rs` | Reconnaissance de la disposition du clavier |
 | `src/glide.rs` | Glissement de la barre sous la lettre à taper |
