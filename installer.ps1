@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $dossier = Join-Path $env:LOCALAPPDATA 'Programs\Declic'
 $exe = Join-Path $dossier 'declic.exe'
 $raccourci = Join-Path ([Environment]::GetFolderPath('Startup')) 'Declic.lnk'
+$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Déclic.lnk'
 $copie = Join-Path $dossier 'ancien-demarrage.lnk'
 $shell = New-Object -ComObject WScript.Shell
 
@@ -32,11 +33,20 @@ function Close-Declic([string]$nom) {
     throw "$nom ne se ferme pas. Quitte-le depuis son icône, puis relance ce script."
 }
 
-function Test-NotreRaccourci { (Test-Path $raccourci) -and $shell.CreateShortcut($raccourci).TargetPath -eq $exe }
+function Test-NotreRaccourci([string]$lien) { (Test-Path $lien) -and $shell.CreateShortcut($lien).TargetPath -eq $exe }
+
+function New-Raccourci([string]$lien, [string]$arguments) {
+    $l = $shell.CreateShortcut($lien)
+    $l.TargetPath = $exe
+    $l.Arguments = $arguments
+    $l.WorkingDirectory = $dossier
+    $l.Description = 'Déclic, journal de frappe'
+    $l.Save()
+}
 
 if ($Desinstaller) {
     Close-Declic 'Declic'
-    if (Test-NotreRaccourci) { Remove-Item $raccourci }
+    foreach ($lien in $raccourci, $menu) { if (Test-NotreRaccourci $lien) { Remove-Item $lien } }
     if (Test-Path $exe) { Remove-Item $exe }
     Write-Host "Déclic est retiré. Ton journal reste dans $env:LOCALAPPDATA\Declic."
     if (Test-Path $copie) { Write-Host "L'ancien raccourci de démarrage est toujours dans $copie." }
@@ -79,12 +89,9 @@ if (Test-Path $ancienRaccourci) {
 }
 if (Test-Path $ancienExe) { Remove-Item $ancienExe }
 
-$l = $shell.CreateShortcut($raccourci)
-$l.TargetPath = $exe
-$l.Arguments = ''
-$l.WorkingDirectory = $dossier
-$l.Description = 'Déclic, journal de frappe'
-$l.Save()
+New-Raccourci $raccourci ''
+# Dans le menu Démarrer, sauf si une autre application y porte déjà ce nom.
+if (-not (Test-Path $menu) -or (Test-NotreRaccourci $menu)) { New-Raccourci $menu '--ouvrir' }
 
 # Un fichier téléchargé garde sa marque d'origine : Windows peut demander confirmation, et c'est à la personne de répondre.
 $attente = 50
@@ -109,6 +116,6 @@ if ($etat -and ($etat[0] -band 1)) {
 }
 
 if ($premiereFois) {
-    Write-Host "Son icône, un « D », est près de l'horloge, parfois sous la flèche ^."
+    Write-Host "Pour l'ouvrir : cherche « Déclic » dans le menu Démarrer, ou clique sur le « D » près de l'horloge."
     Start-Process $exe '--ecran'
 }

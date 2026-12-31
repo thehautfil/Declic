@@ -4,6 +4,7 @@
 
 mod card;
 mod field;
+mod hotkey;
 mod screen;
 mod system;
 mod widget;
@@ -33,6 +34,8 @@ use declic::{
 };
 
 const SCREEN_ARG: &str = "--ecran";
+/// Menu Démarrer : lance la mesure si besoin, et montre l'écran.
+const OPEN_ARG: &str = "--ouvrir";
 const ESSAI: bool = cfg!(feature = "essai");
 const MSG_TRAY: u32 = WM_APP + 1;
 const MSG_FIELD: u32 = WM_APP + 2;
@@ -42,12 +45,13 @@ const MSG_FLUSH: u32 = WM_APP + 3;
 const MSG_LISTS: u32 = WM_APP + 4;
 /// Paramètre de `MSG_LISTS` : oublier aussi les chiffres pas encore écrits, avant d'effacer le journal.
 const FORGET_ALL: usize = 2;
-/// L'écran demande l'état, ou change la pause ou le widget. Rien d'autre ne se commande par message.
+/// L'écran demande l'état, ou change la pause, le widget ou le raccourci. Rien d'autre ne se commande par message.
 const MSG_STATE: u32 = WM_APP + 5;
 /// Réponse à `MSG_STATE`.
 const STATE_ALIVE: isize = 1;
 const STATE_PAUSED: isize = 2;
 const STATE_WIDGET: isize = 4;
+const STATE_HOTKEY: isize = 8;
 /// Nom de la fenêtre invisible qui mesure.
 const NAME: PCWSTR = if ESSAI { w!("Declic-essai") } else { w!("Declic") };
 const TIMER_CHECK: usize = 1;
@@ -77,6 +81,7 @@ const CMD_FOLDER: usize = 4;
 const CMD_QUIT: usize = 5;
 const CMD_SCREEN: usize = 6;
 const CMD_WIDGET: usize = 7;
+const CMD_HOTKEY: usize = 8;
 
 /// Application autorisée, au premier plan, dont le clavier est écouté.
 struct Armed {
@@ -125,6 +130,8 @@ struct App {
     save_timer: bool,
     save_error: Option<String>,
     icons: [HICON; 2],
+    /// Le raccourci qui ouvre l'écran est accordé par Windows.
+    hotkey: bool,
     taskbar_created: u32,
 }
 
@@ -243,7 +250,7 @@ impl App {
     }
 
     fn state(&self) -> isize {
-        STATE_ALIVE | if self.paused { STATE_PAUSED } else { 0 } | if widget::is_open() { STATE_WIDGET } else { 0 }
+        STATE_ALIVE | if self.paused { STATE_PAUSED } else { 0 } | if widget::is_open() { STATE_WIDGET } else { 0 } | if self.hotkey { STATE_HOTKEY } else { 0 }
     }
 
     /// Réévalue la fenêtre au premier plan : écoute, ou coupe l'écoute.
@@ -548,6 +555,10 @@ impl App {
                 }
                 self.rest();
             }
+            CMD_HOTKEY => match hotkey::toggle(self.window, &self.folder, self.hotkey) {
+                Ok(works) => self.hotkey = works,
+                Err(e) => alert(&format!("Impossible de garder ce réglage : {e}")),
+            },
             CMD_FOLDER => open_folder(self.window, &self.folder),
             _ => {}
         }
@@ -740,7 +751,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         MSG_STATE => {
             return LRESULT(with_app(|a| {
-                if [CMD_PAUSE, CMD_WIDGET].contains(&w.0) {
+                if [CMD_PAUSE, CMD_WIDGET, CMD_HOTKEY].contains(&w.0) {
                     a.command(w.0);
                 }
                 a.state()
@@ -748,6 +759,10 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         MSG_FLUSH => {
             with_app(App::save);
+            return LRESULT(0);
+        }
+        WM_HOTKEY => {
+            with_app(App::open_screen);
             return LRESULT(0);
         }
         MSG_TRAY => {
@@ -822,14 +837,19 @@ fn data_folder() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Declic")
 }
 
+fn show_screen() -> windows::core::Result<()> {
+    screen::run(&data_folder()).inspect_err(|e| alert(&format!("L'écran ne peut pas s'afficher : {e}")))
+}
+
 fn main() -> windows::core::Result<()> {
     if std::env::args().any(|a| a == SCREEN_ARG) {
-        return screen::run(&data_folder()).inspect_err(|e| alert(&format!("L'écran ne peut pas s'afficher : {e}")));
+        return show_screen();
     }
     unsafe {
         let _single = CreateMutexW(None, false, NAME)?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            return Ok(());
+            // La mesure tourne déjà : la personne veut voir Déclic.
+            return show_screen();
         }
         let folder = data_folder();
         if let Err(e) = fs::create_dir_all(&folder) {
@@ -850,13 +870,17 @@ fn main() -> windows::core::Result<()> {
         let mut app = App {
             window, folder, approved: Approved::default(), offers: Offers::default(), tally: Tally::default(), candidate: None, counted: 0, asking: None, paused: false, armed: None, front: 0, seen: None,
             gate: Gate::default(), totals: Totals::default(), live: Live::default(), words: None, thread: 0, keyboard: HKL::default(), habit_at: 0, moved: false, shown_at: 0, down: [false; 256], checks,
-            clock: Instant::now(), save_timer: false, save_error: None, icons: [icon(false), icon(true)],
+            clock: Instant::now(), save_timer: false, save_error: None, icons: [icon(false), icon(true)], hotkey: false,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
         app.reload();
         app.tray(NIM_ADD);
         widget::restore(window, &app.folder);
+        app.hotkey = hotkey::restore(window, &app.folder);
         app.look();
+        if std::env::args().any(|a| a == OPEN_ARG) {
+            app.open_screen();
+        }
         APP.with(|a| *a.borrow_mut() = Some(app));
 
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT);

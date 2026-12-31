@@ -408,10 +408,11 @@ impl Screen {
                 return self.load_words();
             }
             Page::Shortcuts => {
+                self.load_settings();
                 self.error = None;
                 self.around = [None; 2];
                 self.date = "Raccourcis".into();
-                return self.load_words();
+                return;
             }
             Page::Welcome(step) => {
                 self.error = None;
@@ -644,7 +645,7 @@ impl Screen {
             Page::Settings => return settings::draw(&mut p, &self.settings, &self.words.book, self.training.plan, self.hover, &mut self.spots),
             Page::Words => return wordbook::draw(&mut p, &self.words, self.hover, &mut self.spots),
             Page::Consent => return wordbook::draw_consent(&mut p, &self.words, self.hover, &mut self.spots),
-            Page::Shortcuts => return keyboard::draw(&mut p, self.words.book.on),
+            Page::Shortcuts => return keyboard::draw(&mut p, self.words.book.on, &self.settings, self.hover, &mut self.spots),
             Page::Result => return training::draw_result(&mut p, &self.training, self.hover, &mut self.spots, &self.labels),
             _ => {}
         }

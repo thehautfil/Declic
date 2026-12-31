@@ -2,7 +2,7 @@
 //!
 //! Le bouton visé au clavier est celui « survolé » : chaque page sait déjà le montrer. Un contour s'ajoute.
 
-use super::{Align::*, GROUND, INK, LEVELS, EDGE, Page, Pen, SOFT, Screen, Spot, rect, settings::Act};
+use super::{Align::*, GROUND, INK, LEVELS, EDGE, Page, Pen, SOFT, Screen, Spot, rect, settings::{Act, Settings, switch}};
 use declic::exercise::Drill;
 use windows::{Win32::Graphics::Direct2D::{Common::*, *}, core::Result};
 
@@ -190,7 +190,7 @@ pub fn cap(p: &mut Pen, s: &str, x: f32, y: f32) -> Result<f32> {
     Ok(w)
 }
 
-pub fn draw(p: &mut Pen, words: bool) -> Result<()> {
+pub fn draw(p: &mut Pen, words: bool, s: &Settings, hover: Option<Spot>, spots: &mut Vec<(D2D_RECT_F, Spot)>) -> Result<()> {
     p.text("Tout Déclic au clavier.", 51.0, 62.0, 1100.0, 42.0, true, Left, INK)?;
     let mut pages = vec![(&["A"][..], "Aujourd’hui"), (&["H"], "Historique"), (&["S"], "Ta semaine"), (&["E"], "S’entraîner"), (&["R"], "Réglages")];
     if words {
@@ -226,7 +226,24 @@ pub fn draw(p: &mut Pen, words: bool) -> Result<()> {
             p.text(what, x + 190.0, y + 12.0, 379.0, 17.0, false, Left, SOFT)?;
         }
     }
-    p.text("Dans un exercice, les lettres servent seulement à taper.", 51.0, 728.0, 1100.0, 15.0, false, Left, SOFT)?;
+    let (y, works) = (692.0, s.running.map(|r| r.2));
+    p.rule(51.0, y, 1178.0);
+    let mut left = 51.0;
+    for k in crate::hotkey::NAMES {
+        left += 6.0 + cap(p, k, left, y + 14.0)?;
+    }
+    p.text("Ouvrir Déclic depuis n’importe quelle application", 241.0, y + 6.0, 900.0, 17.0, true, Left, INK)?;
+    p.text(match works {
+        None => "Déclic ne tourne pas en ce moment.",
+        Some(false) if s.hotkey => "Impossible : un autre logiciel utilise déjà ces touches.",
+        _ => "Même quand cette fenêtre est fermée. Déclic n’écoute pas le clavier pour autant.",
+    }, 241.0, y + 28.0, 900.0, 15.0, false, Left, SOFT)?;
+    let act = Spot::Act(Act::Hotkey);
+    switch(p, 1183.0, y + 14.0, works == Some(true), works.is_some(), hover == Some(act));
+    if works.is_some() {
+        spots.push((rect(51.0, y + 3.0, 1178.0, 48.0), act));
+    }
+    p.text("Dans un exercice, les lettres servent seulement à taper.", 51.0, 753.0, 1100.0, 15.0, false, Left, SOFT)?;
     Ok(())
 }
 

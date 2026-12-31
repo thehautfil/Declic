@@ -33,6 +33,8 @@ pub enum Act {
     /// Page précédente ou suivante d'une liste.
     Turn(usize, bool),
     Widget,
+    /// Raccourci qui ouvre Déclic de partout.
+    Hotkey,
     Offer,
     Startup,
     Pause,
@@ -59,8 +61,10 @@ pub struct Settings {
     /// Première ligne affichée de chaque liste.
     from: [usize; 2],
     offers: bool,
-    /// Pause et widget ; `None` : la mesure ne tourne pas.
-    running: Option<(bool, bool)>,
+    /// Pause, widget et raccourci ; `None` : la mesure ne tourne pas.
+    pub running: Option<(bool, bool, bool)>,
+    /// Le raccourci est demandé, qu'il marche ou non.
+    pub hotkey: bool,
     startup: Option<bool>,
     error: Option<String>,
     /// Bonne nouvelle, à la place de l'erreur.
@@ -79,14 +83,14 @@ impl Settings {
     }
 }
 
-/// Demande son état à la mesure, ou change la pause ou le widget.
-fn ask(command: usize) -> Option<(bool, bool)> {
+/// Demande son état à la mesure, ou change la pause, le widget ou le raccourci.
+fn ask(command: usize) -> Option<(bool, bool, bool)> {
     unsafe {
         let main = FindWindowW(crate::NAME, None).ok()?;
         let mut r = 0usize;
         SendMessageTimeoutW(main, crate::MSG_STATE, WPARAM(command), LPARAM(0), SMTO_ABORTIFHUNG, 1000, Some(&mut r));
         let has = |bit: isize| r as isize & bit != 0;
-        has(crate::STATE_ALIVE).then(|| (has(crate::STATE_PAUSED), has(crate::STATE_WIDGET)))
+        has(crate::STATE_ALIVE).then(|| (has(crate::STATE_PAUSED), has(crate::STATE_WIDGET), has(crate::STATE_HOTKEY)))
     }
 }
 
@@ -103,6 +107,7 @@ impl Screen {
         s.refused.sort_by_key(|e| app_name(e).to_lowercase());
         s.offers = !offers.off;
         s.running = ask(0);
+        s.hotkey = crate::hotkey::wanted(&self.folder);
         s.startup = system::startup(&self.folder);
         let (page, _) = pages(s.apps.len(), s.refused.len());
         for (from, (len, page)) in s.from.iter_mut().zip([(s.apps.len(), page[0]), (s.refused.len(), page[1])]) {
@@ -180,6 +185,7 @@ impl Screen {
             }
             Act::Widget => { ask(crate::CMD_WIDGET); }
             Act::Pause => { ask(crate::CMD_PAUSE); }
+            Act::Hotkey => { ask(crate::CMD_HOTKEY); }
             Act::Startup => if let Some(on) = self.settings.startup {
                 if let Err(e) = system::set_startup(!on) {
                     self.settings.error = Some(format!("Démarrage non modifié : {e}"));

@@ -23,6 +23,8 @@ le couper.
 
 COMMENCER
 
+Pour ouvrir Déclic : cherche « Déclic » dans le menu Démarrer.
+
 L'icône « D » est près de l'horloge, parfois sous la flèche ^. Bleue : le clavier
 est écouté. Grise : il ne l'est pas.
 

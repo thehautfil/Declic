@@ -37,6 +37,7 @@ Le script copie le programme dans `%LOCALAPPDATA%\Programs\Declic`, le lance, et
 3. Ensuite, utilise tes applications : Déclic te proposera de mesurer les autres. Pour ne pas attendre, va dans une application où tu écris, puis clic droit sur l'icône → **Mesurer dans …**.
 4. Le détail par touche, qui remplit le clavier coloré et les progrès, est activé d'office. Décoche **Avec le détail par touche** dans le même menu, ou coupe-le dans les réglages, pour ne garder que la vitesse. Les navigateurs et les terminaux n'ont jamais ce détail.
 5. La mesure démarre et s'arrête seule. **Clic gauche** sur l'icône : l'écran « Aujourd'hui ».
+6. Pour ouvrir Déclic sans chercher l'icône : tape son nom dans le menu Démarrer. Là, un clic droit permet aussi de l'épingler.
 
 ## L'écran « Aujourd'hui »
 
@@ -135,6 +136,8 @@ Le bouton **Ta semaine** résume la semaine en une phrase : ta vitesse comparée
 
 Ces touches ne marchent que dans la fenêtre de Déclic. Pendant un exercice, les lettres servent seulement à taper. Aucune n'efface tes données directement : **Tout effacer** demande toujours une confirmation.
 
+Un seul raccourci marche partout dans Windows : `Win` + `Maj` + `D` ouvre Déclic. Il est **éteint par défaut** et s'allume dans la page des raccourcis (`?`). Déclic n'écoute pas le clavier pour ça : c'est Windows qui surveille cette combinaison et prévient Déclic. Si un autre logiciel l'utilise déjà, la page le dit.
+
 ## Les réglages
 
 ![La page Réglages, avec des données d'exemple](assets/reglages.png)
@@ -208,7 +211,7 @@ python tests\reel\essai.py target\debug\declic.exe $env:TEMP\declic-essai
 
 `tests\reel\exercice.py` vérifie les exercices et l'objectif sans prendre le clavier. Avec `--anglais`, il vérifie les textes en anglais. Avec `--texte`, il choisit un fichier dans la vraie fenêtre de Windows et vérifie que rien n'en est gardé. Avec `--series`, il vérifie les manches et leur durée. Avec `--clavier`, il simule de vraies touches et vérifie que la mesure normale n'en compte aucune.
 
-`tests\reel\clavier.py` vérifie la navigation au clavier et les raccourcis, sur un journal d'exemple fait par `ecran.py`.
+`tests\reel\clavier.py` vérifie la navigation au clavier et les raccourcis, sur un journal d'exemple fait par `ecran.py`. `tests\reel\ouvrir.py` vérifie l'ouverture : raccourci global, second lancement et menu Démarrer.
 
 `tests\reel\reglages.py` vérifie les réglages et la carte. Il ouvre quelques fenêtres pendant une minute, sans simuler de touches, et s'arrête si une autre passe devant.
 
@@ -251,6 +254,8 @@ La version `essai` accepte les touches simulées : ne jamais l'utiliser au quoti
 | `assets/mots-en.txt`, `assets/citations-en.txt` | Les mêmes en anglais |
 | `src/live.rs`, `src/widget.rs` | Vitesse en direct : calcul et petite fenêtre |
 | `src/main.rs` | Écoute du clavier, icône et menu |
+| `src/hotkey.rs` | Raccourci qui ouvre Déclic de partout |
+| `build.rs` | Icône du programme |
 | `distribution/` | Ce que contient le fichier à télécharger, et le script qui le prépare |
 
 ## Licence
